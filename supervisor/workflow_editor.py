@@ -12,15 +12,46 @@ import yaml
 
 from .db import uid
 from .files import atomic_write
-from .setup import ConnectionFailure
-from .workflow_bypass import bypass_routes
-from .workflow_switch import switch_info
+from .setup import ConnectionFailure, workflow_input_value
+from .workflow_bypass import bypass_routes, is_link
+from .workflow_switch import apply_switches, switch_info
 from .models import WorkflowSwitch
 
 
-KEY_NODES = {"KSampler", "KSamplerAdvanced", "EmptyLatentImage", "EmptySD3LatentImage",
+KEY_NODES = {"KSampler", "KSamplerAdvanced", "EmptyLatentImage", "EmptySD3LatentImage", "EmptyFlux2LatentImage",
              "LatentUpscale", "ImageScale", "ImageScaleBy", "VAEDecodeTiled"}
+MODEL_INPUTS = {"ckpt_name", "unet_name", "lora_name", "vae_name", "clip_name", "clip_name1",
+                "clip_name2", "clip_name3", "model_name"}
+WORKFLOW_OUTPUT_TYPES = {"MODEL", "CLIP", "VAE", "LATENT", "SAMPLER", "SIGMAS", "GUIDER", "NOISE",
+                         "CONDITIONING", "UPSCALE_MODEL", "BASIC_PIPE", "LORA_STACK"}
+WORKFLOW_NODE_HINTS = ("sampler", "scheduler", "guider", "resolution", "latent", "upscale", "resize", "seedvr2", "switch")
+WORKFLOW_PARAMETERS = {"width", "height", "steps", "cfg", "denoise", "sampler_name", "scheduler",
+                       "seed", "noise_seed", "batch_size", "switch", "value"}
+WORKFLOW_CONNECTIONS = {"sampler", "sigmas", "guider", "noise", "basic_pipe", "latent_image", "samples",
+                        "lora_stack", "conditioning", "negative", "positive"}
+SCALAR_TYPES = ("INT", "FLOAT", "BOOLEAN", "STRING")
 EXCLUDED = {"text", "filename_prefix", "seed", "noise_seed", "batch_size"}
+MANAGED_FIELDS = {"positive", "negative", "filename_prefix", "seed", "batch_size"}
+
+
+def _widget_type(spec):
+    if not isinstance(spec, list) or not spec:
+        return None, None, {}
+    kind = spec[0]
+    options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    if isinstance(kind, list):
+        return "enum", kind, options
+    if kind == "COMBO" and not options.get("multiselect") and isinstance(options.get("options"), list):
+        return "enum", options["options"], options
+    return (kind if kind in SCALAR_TYPES else None), None, options
+
+
+def _linked_parameter(graph, link):
+    try:
+        result = workflow_input_value(graph, link)
+    except RecursionError:
+        result = None
+    return result if type(result) in (int, float, str, bool) else "运行时求值"
 
 
 def editor_signature(service):
@@ -38,7 +69,16 @@ def cached_editor_rows(service):
     if not cache or cache['signature']!=editor_signature(service):
         raise ConnectionFailure('工作流已变化，请先读取工作流参数，再选择绕过节点。')
     rows=copy.deepcopy(cache['rows'])
+    switch_nodes=service.workflow.switch_nodes
+    linked_graph=None
+    if switch_nodes and any(row.get('source_link') for row in rows):
+        try:
+            linked_graph=apply_switches(cache['graph'],switch_nodes)
+        except ValueError:
+            pass
     for row in rows:
+        if linked_graph is not None and row.get('source_link'):
+            row['value']=_linked_parameter(linked_graph,row['source_link'])
         row['bypassed']=row['node_id'] in service.workflow.bypass_nodes
         selection=service.workflow.switch_nodes.get(row['node_id'])
         if row.get('switch') and selection:
@@ -66,51 +106,88 @@ async def read_workflow_editor(service):
             definitions = response.json()
     except (httpx.HTTPError, ValueError):
         raise ConnectionFailure("无法读取 ComfyUI 可用参数，请检查连接。") from None
+    if not isinstance(definitions, dict):
+        raise ConnectionFailure("ComfyUI 返回的节点定义格式无效，请检查连接。")
     rows = []
+    bound_inputs = {}
+    for field, bindings in config.bindings.items():
+        for binding in bindings:
+            bound_inputs.setdefault((binding.node_id, binding.input), []).append(field)
     for node_id, node in graph.items():
         kind = node['class_type']
-        model_node = any(name in node.get('inputs', {}) for name in
-                         ('ckpt_name','unet_name','lora_name','vae_name','clip_name','clip_name1','clip_name2','clip_name3','model_name'))
+        inputs = node.get('inputs', {})
+        info = definitions.get(kind, {})
+        schema = info.get('input', {})
+        declared = {**schema.get('required', {}), **schema.get('optional', {})}
         switch = switch_info(graph, node_id, definitions)
-        if kind not in KEY_NODES and not model_node and not switch:
+        primitive = schema and (kind.startswith('Primitive') or kind.endswith(' Literal') or
+                                info.get('category') == 'utilities/primitive')
+        lora_entries=inputs.get('loras')
+        if isinstance(lora_entries,dict):
+            lora_entries=lora_entries.get('__value__')
+        lora_stack=isinstance(lora_entries,list) and 'lora' in kind.casefold()
+        workflow_outputs = any(output in WORKFLOW_OUTPUT_TYPES for output in info.get('output', [])
+                               if isinstance(output, str))
+        if (kind not in KEY_NODES and not MODEL_INPUTS.intersection(inputs) and not switch
+                and not workflow_outputs
+                and not any(hint in kind.casefold() for hint in WORKFLOW_NODE_HINTS)
+                and not primitive and not lora_stack):
+            continue
+        node_rows = []
+        for name, value in inputs.items():
+            fields = bound_inputs.get((node_id, name), ())
+            linked = is_link(value)
+            if name.startswith('__') or name in ('text', 'filename_prefix'):
+                continue
+            if not linked and (name in EXCLUDED or MANAGED_FIELDS.intersection(fields)):
+                continue
+            value_type, choices, limits = _widget_type(declared.get(name))
+            limits = dict(limits)
+            display_reason, source_link = '', None
+            if lora_stack and name == 'loras' and not linked:
+                active = [f"{entry['name']} ({entry.get('strength', 1)})" for entry in lora_entries
+                          if isinstance(entry, dict) and entry.get('active') and entry.get('name')
+                          and not entry.get('_isDummy')]
+                value = ' · '.join(active) or '没有启用的 LoRA'
+                display_reason = '在 ComfyUI 的 LoRA Manager 中修改启用状态与权重。'
+            elif linked and (value_type or name in MODEL_INPUTS or name in WORKFLOW_PARAMETERS
+                             or name in WORKFLOW_CONNECTIONS or (not switch and 'switch' in kind.casefold())):
+                source_id, slot = value
+                upstream = graph.get(source_id, {}).get('class_type')
+                title = f' · {upstream}' if upstream else '（缺少节点）'
+                display_reason = f'连接到节点 {source_id}{title} · 输出 {slot}。'
+                source_link = value
+                value = _linked_parameter(graph, value)
+            elif not info and type(value) in (int, float, str, bool) and (name in MODEL_INPUTS or name in WORKFLOW_PARAMETERS):
+                display_reason = '缺少此节点的本机定义，当前值仅供查看。'
+            elif not value_type or isinstance(value, (list, dict)):
+                continue
+            if display_reason:
+                value_type, choices, limits = 'DISPLAY', None, {}
+            for field in fields:
+                constraint = config.constraints.get(field,{})
+                if isinstance(constraint,dict):
+                    if 'min' in constraint:
+                        limits['min'] = max(limits.get('min',constraint['min']),constraint['min'])
+                    if 'max' in constraint:
+                        limits['max'] = min(limits.get('max',constraint['max']),constraint['max'])
+                    if 'multiple_of' in constraint:
+                        limits['multiple_of'] = constraint['multiple_of']
+            node_rows.append({'key':f'{node_id}:{name}','input':name,'value':value,'type':value_type,'choices':choices,
+                              'display_reason':display_reason,'source_link':source_link,
+                              'min':limits.get('min'),'max':limits.get('max'),'multiple_of':limits.get('multiple_of')})
+        if switch and not node_rows:
+            node_rows.append({'key':f"{node_id}:{switch['input']}",'input':switch['input'],'value':'由上游节点控制',
+                              'type':'DISPLAY','choices':None,'min':None,'max':None,'multiple_of':None})
+        if not node_rows:
             continue
         routes, bypass_reason = bypass_routes(graph, node_id, definitions)
         if node_id in config.output_nodes:
             routes, bypass_reason = {}, '交付输出节点无法绕过'
-        definition = definitions.get(kind, {}).get('input', {})
-        declared = {**definition.get('required', {}), **definition.get('optional', {})}
-        for name, value in node.get('inputs', {}).items():
-            if name in EXCLUDED or isinstance(value, (list,dict)) or name not in declared:
-                continue
-            spec = declared[name]
-            if not isinstance(spec, list) or not spec:
-                continue
-            choices = spec[0] if isinstance(spec[0], list) else None
-            value_type = 'enum' if choices is not None else spec[0]
-            if value_type not in ('enum','INT','FLOAT','BOOLEAN','STRING'):
-                continue
-            options = spec[1] if len(spec) > 1 and isinstance(spec[1],dict) else {}
-            limits = dict(options)
-            for field,bindings in config.bindings.items():
-                if any(b.node_id == node_id and b.input == name for b in bindings):
-                    constraint = config.constraints.get(field,{})
-                    if isinstance(constraint,dict):
-                        if 'min' in constraint:
-                            limits['min'] = max(limits.get('min',constraint['min']),constraint['min'])
-                        if 'max' in constraint:
-                            limits['max'] = min(limits.get('max',constraint['max']),constraint['max'])
-                        if 'multiple_of' in constraint:
-                            limits['multiple_of'] = constraint['multiple_of']
-            rows.append({'key':f'{node_id}:{name}','node_id':node_id,'class_type':kind,'input':name,
-                         'value':value,'type':value_type,'choices':choices,
-                         'title':node.get('_meta',{}).get('title',''),'switch':switch,
-                         'bypass_routes':routes,'bypass_reason':bypass_reason,'bypassed':node_id in config.bypass_nodes,
-                         'min':limits.get('min'),'max':limits.get('max'),'multiple_of':limits.get('multiple_of')})
-        if switch and not any(row['node_id']==node_id for row in rows):
-            rows.append({'key':f"{node_id}:{switch['input']}",'node_id':node_id,'class_type':kind,'input':switch['input'],
-                         'value':'由上游节点控制','type':'DISPLAY','choices':None,'title':node.get('_meta',{}).get('title',''),
-                         'switch':switch,'bypass_routes':routes,'bypass_reason':bypass_reason,'bypassed':node_id in config.bypass_nodes,
-                         'min':None,'max':None,'multiple_of':None})
+        for row in node_rows:
+            row.update(node_id=node_id,class_type=kind,title=node.get('_meta',{}).get('title',''),switch=switch,
+                       bypass_routes=routes,bypass_reason=bypass_reason,bypassed=node_id in config.bypass_nodes)
+        rows.extend(sorted(node_rows,key=lambda row:row['type']=='DISPLAY'))
     with service.active_lock:
         if editor_signature(service)!=signature:
             raise ConnectionFailure("工作流已变化，请重新读取参数。")
@@ -294,6 +371,8 @@ async def add_workflow_lora(service,request):
 
 def parameter_value(row, value):
     kind = row['type']
+    if kind == 'DISPLAY':
+        raise ConnectionFailure("此参数由上游连接或节点配置提供，无法直接修改。")
     if kind == 'enum':
         if value not in row['choices']:
             raise ConnectionFailure("请选择 ComfyUI 列表中的可用模型或选项；自定义模型需先安装到 ComfyUI。")

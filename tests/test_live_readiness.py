@@ -10,7 +10,7 @@ from supervisor.comfy import Comfy, GenerationError
 from supervisor.models import Params, PromptPlan, ProvidersConfig, StyleCard, TaskSettings
 from supervisor.providers import Cloud
 from supervisor.setup import infer_workflow, resolve_workflow_text
-from supervisor.studio import StudioFailure, check_live_ready, task_progress
+from supervisor.studio import StudioFailure, _validate_workflow_nodes, check_live_ready, task_progress
 
 
 def configure_cloud(service, transport=None):
@@ -49,6 +49,64 @@ async def test_missing_credentials_and_workflow_block_live_start(service):
     service.session_keys.clear()
     with pytest.raises(StudioFailure,match="API Key"):
         await check_live_ready(service,"sfw",Params().model_dump())
+
+
+async def test_preflight_explains_a_graph_mismatch_without_contacting_comfy(service):
+    graph = json.loads((service.project_root / 'workflows/example-api.json').read_text())
+    service.workflow = infer_workflow(graph, 'workflows/changed.json', 'http://127.0.0.1:8188')
+    (service.project_root / service.workflow.workflow_api_json).write_text('{}')
+
+    def unexpected(request):
+        pytest.fail('Preflight must detect the local workflow change before contacting ComfyUI')
+
+    service.comfy.transport = httpx.MockTransport(unexpected)
+    with pytest.raises(StudioFailure, match='工作流文件已修改') as failure:
+        await check_live_ready(service, 'sfw', Params().model_dump(), purposes=())
+    assert failure.value.fields == ['setup-comfy']
+
+
+def test_preflight_validates_known_links_and_v3_model_options():
+    graph = {
+        'source': {'class_type': 'PrimitiveString', 'inputs': {'value': 'retired.safetensors'}},
+        'loader': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': ['source', 0]}},
+        'sampler': {'class_type': 'KSampler', 'inputs': {'model': ['loader', 0]}},
+        'output': {'class_type': 'SaveImage', 'inputs': {'images': ['sampler', 0]}},
+    }
+    definitions = {
+        'PrimitiveString': {'output': ['STRING']},
+        'CheckpointLoaderSimple': {'output': ['MODEL'], 'input': {'required': {'ckpt_name': ['COMBO', {'options': ['current.safetensors']}]}}},
+        'KSampler': {'output': ['IMAGE'], 'input': {'required': {'model': ['MODEL']}}},
+        'SaveImage': {'output_node': True, 'input': {'required': {'images': ['IMAGE']}}},
+    }
+    with pytest.raises(StudioFailure, match=r'loader.*ckpt_name.*retired.safetensors'):
+        _validate_workflow_nodes(graph, definitions, ['output'], image_outputs_only=True)
+    graph['source']['inputs']['value'] = 'current.safetensors'
+    _validate_workflow_nodes(graph, definitions, ['output'], image_outputs_only=True)
+    definitions['CheckpointLoaderSimple']['output'] = ['CLIP']
+    with pytest.raises(StudioFailure, match=r'sampler.*MODEL.*loader.*CLIP'):
+        _validate_workflow_nodes(graph, definitions, ['output'], image_outputs_only=True)
+    graph['sampler']['inputs']['model'] = ['loader', 5]
+    with pytest.raises(StudioFailure, match=r'sampler.*loader.*输出 5'):
+        _validate_workflow_nodes(graph, definitions, ['output'], image_outputs_only=True)
+
+
+def test_preflight_respects_requested_output_routes_but_checks_all_classes():
+    graph = {
+        'image': {'class_type': 'ImageInput', 'inputs': {}},
+        'save': {'class_type': 'SaveImage', 'inputs': {'images': ['image', 0]}},
+        'debug': {'class_type': 'DebugOutput', 'inputs': {'text': ['missing', 0]}},
+    }
+    definitions = {
+        'ImageInput': {'output': ['IMAGE']},
+        'SaveImage': {'output_node': True, 'input': {'required': {'images': ['IMAGE']}}},
+        'DebugOutput': {'output_node': True, 'input': {'required': {'text': ['STRING']}}},
+    }
+    _validate_workflow_nodes(graph, definitions, ['save'], image_outputs_only=True)
+    with pytest.raises(StudioFailure, match=r'debug.*不存在的节点 missing'):
+        _validate_workflow_nodes(graph, definitions, ['save'], image_outputs_only=False)
+    del definitions['DebugOutput']
+    with pytest.raises(StudioFailure, match='缺少节点：DebugOutput'):
+        _validate_workflow_nodes(graph, definitions, ['save'], image_outputs_only=True)
 
 
 async def test_studio_does_not_fall_back_to_demo(service,tmp_path,monkeypatch):

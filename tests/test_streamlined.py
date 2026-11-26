@@ -30,7 +30,7 @@ async def test_detect_running_workflow(service):
     assert "运行队列" in source
     assert service.workflow is not None
     assert rows == workflow_summary(graph)
-    assert all("KSampler" not in row for row in rows)
+    assert any(row[1] == "KSampler" for row in rows)
     assert service.comfy.graph.__name__ == "graph"
 
 

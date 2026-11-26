@@ -1,4 +1,5 @@
 """Read ComfyUI execution graphs from original image metadata."""
+import copy
 import json
 from pathlib import Path
 
@@ -72,3 +73,60 @@ def image_workflow(image):
     if any(values.values()):
         raise ImageWorkflowError('图片中的工作流元数据无效，无法识别。')
     raise ImageWorkflowError('图片没有 ComfyUI 工作流元数据。请使用 ComfyUI 保存的原图，截图或转存图片可能没有元数据。')
+
+
+def bind_image_resolution(graph, image):
+    """Use original output dimensions for a directly decoded Flux 2 latent.
+
+    A ResolutionSelector supplies two linked integers rather than editable
+    width/height literals. Only replace those links when the saved image is a
+    direct decode of the sole sampler and the selector has no other consumers.
+    Other graphs keep their links and require explicit bindings.
+    """
+    samplers=[node_id for node_id,node in graph.items() if node.get('class_type')=='KSampler']
+    if len(samplers)!=1:
+        return graph,False
+    sampler_id=samplers[0]
+    latent_link=graph[sampler_id].get('inputs',{}).get('latent_image')
+    if not isinstance(latent_link,list) or len(latent_link)!=2:
+        return graph,False
+    latent_id=str(latent_link[0])
+    latent=graph.get(latent_id,{})
+    if latent.get('class_type')!='EmptyFlux2LatentImage':
+        return graph,False
+    inputs=latent.get('inputs',{})
+    width_link,height_link=inputs.get('width'),inputs.get('height')
+    if not (isinstance(width_link,list) and isinstance(height_link,list)
+            and len(width_link)==len(height_link)==2
+            and width_link[1]==0 and height_link[1]==1
+            and str(width_link[0])==str(height_link[0])):
+        return graph,False
+    selector_id=str(width_link[0])
+    selector=graph.get(selector_id,{})
+    if selector.get('class_type')!='ResolutionSelector':
+        return graph,False
+    consumers={(node_id,name,link[1]) for node_id,node in graph.items()
+        for name,link in node.get('inputs',{}).items()
+        if isinstance(link,list) and len(link)==2 and str(link[0])==selector_id}
+    if consumers!={(latent_id,'width',0),(latent_id,'height',1)}:
+        return graph,False
+    outputs=[node for node in graph.values() if node.get('class_type')=='SaveImage']
+    if not outputs:
+        return graph,False
+    for output in outputs:
+        image_link=output.get('inputs',{}).get('images')
+        if not isinstance(image_link,list) or len(image_link)!=2 or image_link[1]!=0:
+            return graph,False
+        decode=graph.get(str(image_link[0]),{})
+        samples=decode.get('inputs',{}).get('samples')
+        if (decode.get('class_type') not in ('VAEDecode','VAEDecodeTiled')
+                or not isinstance(samples,list) or len(samples)!=2
+                or str(samples[0])!=sampler_id or samples[1]!=0):
+            return graph,False
+    with Image.open(image) as source:
+        width,height=source.size
+    if any(size<64 or size>4096 or size%16 for size in (width,height)):
+        return graph,False
+    runnable=copy.deepcopy(graph)
+    runnable[latent_id]['inputs'].update(width=width,height=height)
+    return runnable,True

@@ -140,6 +140,12 @@ def test_infer_standard_workflow_and_reject_ambiguous(service):
     assert config.bindings["positive"][0].node_id == "6"
     assert config.bindings["negative"][0].node_id == "7"
     graph["duplicate-sampler"] = graph["3"]
+    assert infer_workflow(graph, "test.json", "http://127.0.0.1:8188").output_nodes == config.output_nodes
+    output = config.output_nodes[0]
+    graph["other-decode"] = {"class_type": "VAEDecode", "inputs": {"samples": ["duplicate-sampler", 0]}}
+    graph["other-output"] = {"class_type": "SaveImage", "inputs": {
+        **graph[output]["inputs"], "images": ["other-decode", 0],
+    }}
     with pytest.raises(ValueError, match="COMPLEX_WORKFLOW"):
         infer_workflow(graph, "test.json", "http://127.0.0.1:8188")
 

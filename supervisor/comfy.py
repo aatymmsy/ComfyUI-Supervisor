@@ -20,6 +20,7 @@ from .db import Database, now
 from .files import atomic_write
 from .models import PromptPlan, WorkflowConfig, dump_json
 from .workflow_metadata import editor_workflow, png_with_graph
+from .workflow_adapters import IMAGE_LATENTS, selected_text_input, valid_binding_value, workflow_value
 
 
 class SubmissionUnknown(Exception):
@@ -73,7 +74,12 @@ class Comfy:
         graph = json.loads(source)
         if not isinstance(graph, dict) or any(not isinstance(v, dict) or "class_type" not in v for v in graph.values()):
             raise GenerationError("API_FORMAT_WORKFLOW_REQUIRED")
+        try:
+            graph = apply_switches(graph, self.config.switch_nodes)
+        except ValueError as exc:
+            raise GenerationError('WORKFLOW_SWITCH_INVALID') from exc
         values = {"positive": plan.positive, "negative": plan.negative, **plan.params.model_dump(), "filename_prefix": "supervisor/" + token}
+        targets = {}
         for name, bindings in self.config.bindings.items():
             if name not in values:
                 raise GenerationError("UNKNOWN_BINDING_FIELD")
@@ -88,28 +94,50 @@ class Comfy:
                 node = graph.get(binding.node_id)
                 if not node or node.get("class_type") != binding.class_type or binding.input not in node.get("inputs", {}):
                     raise GenerationError("NODE_MAPPING_CHANGED")
-                if isinstance(node["inputs"][binding.input], list):
-                    if not (binding.replace_text_link and name in ("positive", "negative") and node["class_type"] == "CLIPTextEncode" and binding.input == "text"):
-                        raise GenerationError("CANNOT_REPLACE_GRAPH_CONNECTION")
-                if binding.value_type == "integer" and type(value) is not int or binding.value_type == "number" and type(value) not in (int, float) or binding.value_type == "string" and not isinstance(value, str):
+                field = binding.input
+                text_override = binding.replace_text_link and name in ("positive", "negative")
+                if text_override and binding.class_type == "easy textIndexSwitch":
+                    field = selected_text_input(graph, binding.node_id)
+                    if field is None:
+                        raise GenerationError("INVALID_SELECTED_PROMPT_BRANCH")
+                target = (binding.node_id, field)
+                if target in targets and targets[target] != name:
+                    raise GenerationError("WORKFLOW_BINDING_CONFLICT")
+                targets[target] = name
+                if not valid_binding_value(value, binding.value_type):
                     raise GenerationError("BINDING_TYPE_MISMATCH")
-                node["inputs"][binding.input] = value
+                original = node["inputs"][field]
+                if isinstance(original, list):
+                    if binding.replace_resolution_link and binding.class_type in IMAGE_LATENTS and field == name and name in ("width", "height"):
+                        current_dimension = workflow_value(graph, original)
+                        if type(current_dimension) is not int:
+                            raise GenerationError("CANNOT_REPLACE_GRAPH_CONNECTION")
+                        if value == current_dimension:
+                            continue
+                    elif not (text_override and (binding.class_type == "easy textIndexSwitch" or
+                                                 (binding.class_type == "CLIPTextEncode" and field == "text"))):
+                        raise GenerationError("CANNOT_REPLACE_GRAPH_CONNECTION")
+                node["inputs"][field] = value
         for output in self.config.output_nodes:
             if output not in graph or graph[output]["class_type"] != "SaveImage":
                 raise GenerationError("OUTPUT_NODE_INVALID")
-        if "filename_prefix" not in self.config.bindings:
+        if not self.config.bindings.get("filename_prefix"):
             raise GenerationError("RECONCILIATION_PREFIX_BINDING_REQUIRED")
-        for field in ["positive", "seed", "batch_size"]:
-            if field not in self.config.bindings:
+        for field in ("positive", "seed", "batch_size"):
+            if not self.config.bindings.get(field):
                 raise GenerationError("REQUIRED_BINDING_MISSING")
         try:
-            graph = apply_switches(graph, self.config.switch_nodes)
-        except ValueError as exc:
-            raise GenerationError('WORKFLOW_SWITCH_INVALID') from exc
-        try:
-            return apply_bypasses(graph, self.config.bypass_nodes)
+            graph = apply_bypasses(graph, self.config.bypass_nodes)
         except ValueError as exc:
             raise GenerationError('WORKFLOW_BYPASS_INVALID') from exc
+        # ComfyUI strips the literal wrapper during validation, so history and
+        # output metadata can contain a raw widget list that cannot be resubmitted.
+        for node in graph.values():
+            if node["class_type"] in {"Lora Loader (LoraManager)", "LoraLoaderLM"}:
+                loras = node["inputs"].get("loras")
+                if isinstance(loras, list) and all(isinstance(entry, dict) for entry in loras):
+                    node["inputs"]["loras"] = {"__value__": loras}
+        return graph
 
     async def run(self, generation, on_event, demo=False):
         if demo:
@@ -145,7 +173,16 @@ class Comfy:
                             self.fail(generation)
                             raise GenerationError('GROUP_CANCELLED')
                         try:
-                            response = await client.post(url + "/prompt", json={"prompt": json.loads(generation["graph"]), "client_id": generation["client_id"], "extra_data": {"supervisor_token": generation["submission_token"], **({'extra_pnginfo':{'workflow':workflow}} if workflow else {})}})
+                            request = {
+                                "prompt": json.loads(generation["graph"]),
+                                "client_id": generation["client_id"],
+                                "extra_data": {"supervisor_token": generation["submission_token"]},
+                            }
+                            if workflow:
+                                request["extra_data"]["extra_pnginfo"] = {"workflow": workflow}
+                            if self.config.image_outputs_only:
+                                request["partial_execution_targets"] = self.config.output_nodes
+                            response = await client.post(url + "/prompt", json=request)
                             if response.status_code == 400:
                                 self.fail(generation)
                                 raise GenerationError("WORKFLOW_REJECTED")

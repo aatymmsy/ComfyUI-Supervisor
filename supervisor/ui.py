@@ -25,11 +25,11 @@ from .group_queue import group_queue_html, GROUP_QUEUE_CSS, GROUP_QUEUE_JS
 from .startup_view import startup_html, startup_progress, STARTUP_CSS, STARTUP_JS
 from .result_history import result_history
 from .workflow_editor import read_workflow_editor, save_workflow_parameter, save_workflow_parameters, add_workflow_lora, lora_options, set_workflow_bypass, set_workflow_switch, cached_editor_rows
-from .studio_view import STUDIO_VIEW_CSS, STUDIO_VIEW_JS, RESULT_PREVIEW_JS
+from .studio_view import STUDIO_VIEW_CSS, STUDIO_VIEW_JS, RESULT_PREVIEW_JS, WORKSPACE_CSS, WORKSPACE_JS
 from .frosted_view import FROSTED_CSS
 from .node_editor_view import node_table, parameter_tabs, parameter_form, lora_form, NODE_EDITOR_CSS, NODE_EDITOR_JS, SCROLL_EDITOR_JS, CHARACTER_ROWS_JS, CHARACTER_ROWS_CSS
 from .caption import configured_branch
-from .image_workflow import image_workflow, ImageWorkflowError
+from .image_workflow import image_workflow, bind_image_resolution, ImageWorkflowError
 from .image_prompt import embedded_prompts, enqueue_image_prompt
 from .setup import save_workflow_graph, infer_workflow, resolve_workflow_text
 from .result_delete import RESULT_DELETE_CSS, RESULT_DELETE_JS
@@ -100,6 +100,19 @@ textarea { font-family: inherit !important; font-size: 14px !important; }
   button { white-space: normal !important; }
 }
 """
+
+APP_TITLE = (
+    '<div class="app-title"><span class="workflow-mark" aria-hidden="true">'
+    '<i></i><i></i><i></i></span><h1>ComfyUI Supervisor</h1></div>'
+)
+
+
+def workspace_heading(zh, en):
+    return gr.HTML(
+        f'<h2 class="workspace-heading"><span lang="zh">{zh}</span>'
+        f'<span lang="en">{en}</span></h2>',
+        elem_classes=["workspace-heading-block"],
+    )
 
 
 def build_ui(service: Supervisor):
@@ -227,11 +240,12 @@ def build_ui(service: Supervisor):
 
     with gr.Blocks(title="ComfyUI Supervisor", analytics_enabled=False) as app:
         with gr.Column(elem_id="editor-page") as editor_page:
-            with gr.Row(elem_classes=["top-toolbar"], elem_id="top-toolbar"):
-                language = gr.Radio([("中文", "zh"), ("English", "en")], value="zh", show_label=False, container=False, elem_id="language-switch")
-                with gr.Row(elem_id="appearance-controls"):
-                    appearance = gr.Radio([("亮色", "light"), ("深色", "dark"), ("自定义", "custom")], value="light", show_label=False, container=False, elem_id="appearance-switch")
-                    with gr.Accordion("外观", open=False, elem_id="appearance-compact") as appearance_panel:
+            with gr.Row(elem_id="top-toolbar"):
+                title = gr.HTML(APP_TITLE, elem_classes=["compact-title"])
+                with gr.Row(elem_classes=["header-actions"]):
+                    with gr.Accordion("界面偏好", open=False, elem_id="appearance-compact") as appearance_panel:
+                        language = gr.Radio([("中文", "zh"), ("English", "en")], value="zh", label="Language", elem_id="language-switch")
+                        appearance = gr.Radio([("亮色", "light"), ("深色", "dark"), ("自定义", "custom")], value="light", label="外观", elem_id="appearance-switch")
                         gr.Markdown("配色与磨砂调整实时生效，仅保存在本机浏览器。")
                         appearance_preset = gr.Radio(choices=[("雾绿","mist"),("冰蓝","blue"),("暖砂","sand")],label="配色预设",value=None)
                         with gr.Row():
@@ -241,24 +255,24 @@ def build_ui(service: Supervisor):
                         glass_opacity = gr.Slider(45,95,value=66,step=1,label="面板不透明度",info="越高越清晰，越低越通透。",elem_id="glass-opacity")
                         drizzle = gr.Checkbox(value=False, label="烟雨")
                         reset_appearance = gr.Button("重置外观", size="sm")
-                refresh_tasks = gr.Button("Refresh tasks", size="sm", scale=0)
-                alerts = gr.Button("Enable completion alerts", size="sm", scale=0)
-                open_results = gr.Button("View generated images →",size="sm",scale=0,elem_id="open-results")
-                last_run_import = gr.Button('导入上次配置',size='sm',scale=0,elem_id='last-run-import')
-            with gr.Row():
-                queue_text = gr.Markdown(service.queue_status(),elem_id='queue-status')
-                round_end = gr.Button('结束本轮工作',variant='stop',size='sm',scale=0,elem_id='round-end')
-                round_resume = gr.Button('执行剩余队列',size='sm',scale=0,elem_id='round-resume')
-            title = gr.HTML('<div class="app-title"><h1>ComfyUI Supervisor</h1></div>', elem_classes=["compact-title"])
-            with gr.Row():
+                        alerts = gr.Button("Enable completion alerts", size="sm", scale=0)
+                    open_results = gr.Button("View generated images →", size="sm", scale=0, elem_id="open-results")
+            with gr.Row(elem_classes=["task-strip"]):
                 choices = task_choices()
                 live_tasks=[row for row in service.db.rows("SELECT id,settings,state FROM tasks ORDER BY created_at DESC") if not json.loads(row["settings"]).get("demo", True) and not json.loads(row["settings"]).get("reference_only")]
                 latest_live = next((row['id'] for row in reversed(live_tasks) if row['state']=='RUNNING'),live_tasks[0]['id'] if live_tasks else None)
-                task = gr.Dropdown(choices=choices, value=latest_live, label="Task", scale=2, min_width=180)
-                message = gr.Textbox(label="Activity", value="Ready", interactive=False, scale=2, min_width=180)
-            status = gr.Markdown("No task selected", elem_classes=["status-band"])
-            with gr.Tabs(selected="studio" if service.config.providers or service.workflow or choices else "setup") as views:
-                with gr.Tab("必填配置", id="setup",render_children=True):
+                task = gr.Dropdown(choices=choices, value=latest_live, label="Task", min_width=0, elem_id="workspace-task")
+                message = gr.Textbox(label="Activity", value="Ready", interactive=False, min_width=0)
+                with gr.Column(min_width=0, elem_classes=["queue-strip"]):
+                    queue_text = gr.Markdown(service.queue_status(), elem_id="queue-status")
+                    with gr.Accordion("Queue controls", open=False, elem_classes=["toolbar-disclosure"]):
+                        with gr.Row(elem_classes=["task-commands"]):
+                            refresh_tasks = gr.Button("Refresh tasks", size="sm", scale=0)
+                            round_resume = gr.Button("执行剩余队列", size="sm", scale=0, elem_id="round-resume")
+                            round_end = gr.Button("结束本轮工作", variant="stop", size="sm", scale=0, elem_id="round-end")
+            status = gr.Markdown("No task selected", elem_id="workspace-status", elem_classes=["status-band"])
+            with gr.Tabs(selected="studio" if service.config.providers or service.workflow or choices else "setup", elem_id="workspace-tabs") as views:
+                with gr.Tab("Setup", id="setup",render_children=True):
                     setup_feedback = gr.Markdown("", elem_id="setup-feedback")
                     with gr.Row():
                         comfy_url = gr.Textbox(label="ComfyUI 地址 *", value=service.workflow.base_url if service.workflow else "http://127.0.0.1:8188", scale=4, elem_id="setup-comfy")
@@ -301,16 +315,16 @@ def build_ui(service: Supervisor):
                         refresh_models = gr.Button("Refresh available models", visible=False)
                     catalog = gr.JSON(label="Model catalog", visible=False)
                 with gr.Tab("Workflow parameters",id="workflow-editor",render_children=True) as workflow_editor_tab:
-                    with gr.Accordion("ComfyUI 工作流", open=False, elem_classes=["scroll-section"], elem_id='workflow-import-panel'):
+                    with gr.Accordion("Import workflow files", open=False, elem_id='workflow-import-panel'):
                         workflow_source = gr.Textbox(label="识别来源", interactive=False, value="尚未识别" if not service.workflow else "已配置工作流")
                         workflow_nodes = gr.HTML(value=workflow_summary_html(configured_nodes), elem_id="workflow-nodes", visible=False)
                         with gr.Row():
                             workflow_upload = gr.File(label="拖入其他工作流（API JSON）", file_types=[".json"], type="filepath", height=150, elem_id='workflow-api-upload', elem_classes=['supervisor-upload'])
                             save_comfy = gr.Button("Import workflow", scale=0)
-                    with gr.Row():
-                        with gr.Column(scale=0,min_width=260,elem_id='workflow-image-uploader'):
-                            workflow_image_upload = gr.File(label='上传图片识别工作流',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=112,elem_id='workflow-image-upload',elem_classes=['supervisor-upload','supervisor-image-upload'])
-                        workflow_image_status = gr.Markdown('需包含 ComfyUI 工作流元数据；推荐使用原始 PNG。上传后自动导入。',elem_id='workflow-image-status')
+                        with gr.Row():
+                            with gr.Column(scale=0,min_width=260,elem_id='workflow-image-uploader'):
+                                workflow_image_upload = gr.File(label='上传图片识别工作流',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=112,elem_id='workflow-image-upload',elem_classes=['supervisor-upload','supervisor-image-upload'])
+                            workflow_image_status = gr.Markdown('需包含 ComfyUI 工作流元数据；推荐使用原始 PNG。上传后自动导入。',elem_id='workflow-image-status')
                     gr.Markdown("下表读取本应用已导入的工作流，不会读取 ComfyUI 画布上尚未执行的修改。更换工作流请上传 API JSON 或原图；表下 LoRA 列表是本机可添加的模型，不代表已加载。绕过和分支选择开始新任务时生效；其他参数需保存。")
                     editor_refresh = gr.Button("Read workflow parameters",elem_id="editor-refresh")
                     editor_table = gr.HTML(value=node_table([]),elem_id="editor-table")
@@ -331,12 +345,13 @@ def build_ui(service: Supervisor):
                             editor_save = gr.Button("Save workflow parameter",variant="primary",elem_id="editor-save")
                         editor_status = gr.Markdown("",elem_id="editor-status")
                 with gr.Tab("Image studio", id="studio",render_children=True):
-                    with gr.Row():
-                        with gr.Column(scale=2, min_width=360):
-                            with gr.Column(elem_id="studio-reference-source"):
+                    with gr.Column(elem_id="studio-composer", elem_classes=["workspace-panel"]):
+                        with gr.Row(elem_id="studio-inputs"):
+                            with gr.Column(elem_id="studio-reference-source", min_width=0, elem_classes=["studio-input-pane"]):
+                                workspace_heading("参考图", "References")
                                 with gr.Row(elem_id="reference-source-settings"):
-                                    reference_source = gr.Radio(choices=[("选图片","images"),("选文件夹","folder")],value="images",label="参考来源（任选一种）",elem_id="reference-source",scale=0,min_width=220)
-                                    with gr.Column(scale=0,min_width=300,elem_id="studio-reference-count"):
+                                    reference_source = gr.Radio(choices=[("选图片","images"),("选文件夹","folder")],value="images",label="Reference source",elem_id="reference-source",scale=0,min_width=224)
+                                    with gr.Column(min_width=0, elem_id="studio-reference-count"):
                                         with gr.Row(elem_id="reference-count-header"):
                                             gr.Markdown("抽样",elem_id="reference-count-label")
                                             sample_slider = gr.Slider(1,50,value=15,step=1,precision=0,label="参考图数量滑条（1–50 张）",show_label=False,container=False,scale=1,min_width=140,elem_id="reference-count-slider")
@@ -344,36 +359,50 @@ def build_ui(service: Supervisor):
                                             sample_reset = gr.Button("↺",size="sm",scale=0,min_width=28,elem_id="reference-count-reset")
                                             sample_shuffle = gr.Button("换一批",size="sm",scale=0,min_width=60,elem_id="reference-shuffle")
                                 with gr.Column(elem_id="reference-images") as reference_images:
-                                    studio_uploads = gr.File(label="参考图片 *", file_count="multiple", file_types=["image"], type="filepath", height=110, elem_id="studio-references", elem_classes=['supervisor-upload','supervisor-image-upload'])
+                                    studio_uploads = gr.File(label="参考图片 *", file_count="multiple", file_types=["image"], type="filepath", height=128, elem_id="studio-references", elem_classes=['supervisor-upload','supervisor-image-upload'])
                                 with gr.Column(visible=False,elem_id="reference-folder") as reference_folder:
                                     browse_reference = gr.Button("选择文件夹…",elem_id="reference-folder-picker")
                                     studio_folder = gr.Textbox(label="已选文件夹",value="",interactive=False,placeholder="点击上方按钮选择，路径自动填写",info="按设置的参考图数量随机抽样，只缓存抽中的图片。",elem_id="studio-folder")
-                                upload_status = gr.Markdown("尚未选择参考图片")
-                                reference_preview_open = gr.State(False)
-                                with gr.Accordion("抽样缩略图",open=False,elem_id="reference-preview-panel") as reference_preview_panel:
-                                    with gr.Row():
-                                        reference_page=gr.Number(value=1,minimum=1,precision=0,label="页码",scale=0,min_width=70)
-                                        reference_show=gr.Button("查看缩略图",size="sm",scale=0)
-                                        reference_page_status=gr.Markdown("每页最多 12 张；展开时读取抽中图片。")
-                                    reference_preview = gr.Gallery(label="Selected references", columns=6, height=180, object_fit="contain", buttons=["fullscreen"], visible=False)
-                            sampling_seed = gr.State(value=lambda: secrets.randbits(32))
-                            studio_directory = gr.State({"source":"images"})
-                            with gr.Accordion("常用方案",open=False,elem_id="studio-presets"):
-                                with gr.Row():
-                                    preset_choice=gr.Dropdown(label="已保存方案",choices=[])
-                                    preset_name=gr.Textbox(label="方案名称",placeholder="例如：人物暖光")
-                                with gr.Row():
-                                    preset_load=gr.Button("载入方案",size="sm")
-                                    preset_save=gr.Button("保存方案",size="sm")
-                                preset_status=gr.Markdown("保存参考数量、主题、控制词和生成参数；同名保存会更新方案。")
-                            studio_goal = gr.Textbox(label="Shared requirements *", value="学习参考图的提示词写法、权重与细节表达；每组独立设计镜头、动作和构图，不复刻人物或画面", lines=2, elem_id="studio-goal")
-                            control_line_count = gr.State(1)
-                            control_inputs,control_lines,control_groups,control_delete_buttons = [],[],[],[]
-                            with gr.Row(elem_id="studio-theme-columns"):
-                                with gr.Column(scale=1,min_width=0,elem_id="studio-theme-count"):
-                                    studio_count = gr.Number(value=2,minimum=1,maximum=20,precision=0,label="Theme groups",info="每组使用独立提示词。",elem_id="studio-groups")
-                                    studio_per_group = gr.Number(value=1,minimum=1,maximum=50,precision=0,label="每组产出张数",info="合格图目标；总张数 = 组数 × 每组张数，仍受轮数、预算和评审限制。",elem_id="studio-per-group")
-                                    studio_group_status = gr.Markdown("已填写 2 / 2 组主题 · 目标 2 张合格图",elem_id="studio-group-status")
+                                with gr.Row(elem_id="studio-reference-footer"):
+                                    upload_status = gr.Markdown("尚未选择参考图片", elem_classes=["workspace-meta"])
+                                    reference_preview_open = gr.State(False)
+                                    with gr.Accordion("抽样缩略图",open=False,elem_id="reference-preview-panel") as reference_preview_panel:
+                                        with gr.Row():
+                                            reference_page=gr.Number(value=1,minimum=1,precision=0,label="页码",scale=0,min_width=70)
+                                            reference_show=gr.Button("查看缩略图",size="sm",scale=0)
+                                            reference_page_status=gr.Markdown("每页最多 12 张；展开时读取抽中图片。")
+                                        reference_preview = gr.Gallery(label="Selected references", columns=6, height=180, object_fit="contain", buttons=["fullscreen"], visible=False)
+                            with gr.Column(min_width=0, elem_classes=["studio-input-pane"]):
+                                workspace_heading("创作要求", "Creative brief")
+                                studio_goal = gr.Textbox(label="Shared requirements *", value="学习参考图的提示词写法、权重与细节表达；每组独立设计镜头、动作和构图，不复刻人物或画面", lines=2, max_lines=5, elem_id="studio-goal")
+                                studio_styles = gr.Textbox(label="Themes (one per line)", value="江南水墨\n电影摄影", lines=2, max_lines=5, info="不足时随机补齐，超出时随机挑选，留空则全部随机。", elem_id="studio-styles")
+                                with gr.Row(elem_id="studio-theme-count"):
+                                    studio_count = gr.Number(value=2,minimum=1,maximum=20,precision=0,min_width=0,label="Theme groups",info="每组使用独立提示词。",elem_id="studio-groups")
+                                    studio_per_group = gr.Number(value=1,minimum=1,maximum=50,precision=0,min_width=0,label="每组产出张数",info="受轮数、预算与评审限制。",elem_id="studio-per-group")
+                                studio_group_status = gr.Markdown("已填写 2 / 2 组主题 · 目标 2 张合格图",elem_id="studio-group-status", elem_classes=["workspace-meta"])
+                        with gr.Column(elem_id="studio-delivery"):
+                            with gr.Row(elem_id="studio-delivery-line"):
+                                with gr.Row(elem_id="studio-destination", elem_classes=["output-path"]):
+                                    studio_output = gr.Textbox(label="输出文件夹 *", value="", placeholder="请浏览选择输出文件夹", scale=4, min_width=0, elem_id="studio-output")
+                                    browse_output = gr.Button("浏览…", scale=0, min_width=80)
+                                studio_zip=gr.Checkbox(value=False,label="Deliver as ZIP", elem_id="studio-delivery-format", container=False, min_width=0)
+                                studio_start = gr.Button("Start automatic generation", variant="primary", elem_id="studio-start", scale=0)
+                            studio_feedback = gr.Markdown("", elem_id="studio-feedback", elem_classes=["workspace-feedback"])
+                            studio_errors = gr.Textbox(visible=False)
+                            studio_start_status = gr.HTML(startup_html(),elem_id="studio-start-status")
+                            with gr.Row(elem_classes=["task-commands"]):
+                                studio_stop = gr.Button("Stop after current output", variant="stop", size="sm", scale=0)
+                                studio_resume = gr.Button("Resume", size="sm", scale=0)
+                    sampling_seed = gr.State(value=lambda: secrets.randbits(32))
+                    studio_directory = gr.State({"source":"images"})
+                    control_line_count = gr.State(1)
+                    control_inputs,control_lines,control_groups,control_delete_buttons = [],[],[],[]
+                    studio_mode = gr.Radio(["Live"], value="Live", label="Mode", visible=False)
+                    studio_gallery = gr.Gallery(visible=False)
+
+                    with gr.Accordion("Advanced settings & run history", open=False, elem_id="studio-advanced"):
+                        with gr.Column(elem_id="studio-advanced-grid"):
+                            with gr.Accordion("Prompt controls", open=False, elem_id="studio-prompt-controls"):
                                 with gr.Column(scale=1,min_width=0,elem_id="studio-control-words"):
                                     gr.Markdown("**控制词（可选）**")
                                     for index in range(30):
@@ -388,29 +417,23 @@ def build_ui(service: Supervisor):
                                     control_add = gr.Button("＋",size="sm",elem_id="control-word-add")
                                     gr.Markdown("组号填“全部”可应用到所有组；或用逗号指定组号，如 1,2,3。同行控制词共用权重（留空自动），权重 0.1–3，最多 30 行。")
                                     studio_control_scope=gr.Markdown('',elem_id='studio-control-scope')
-                                with gr.Column(scale=1,min_width=0,elem_id="studio-theme-list"):
-                                    studio_styles = gr.Textbox(label="Themes (one per line)", value="江南水墨\n电影摄影", lines=4, info="不足组数时模型随机补足，多于组数时模型随机选取；留空则全部随机。选定主题会固定到任务中。", elem_id="studio-styles")
-                            studio_mode = gr.Radio(["Live"], value="Live", label="Mode", visible=False)
-                            studio_character = gr.Textbox(value='',show_label=False,elem_id="studio-character",elem_classes=['result-delete-bridge'])
-                            gr.HTML('<div class="character-rows-editor"><strong>控制角色（可选）</strong><p>提示词没有角色特征时使用此项，大模型会补充基本外观。每行指定组号，留空或填“全部”作用于全部组。</p><div class="character-rows"></div><button type="button" class="character-add" aria-label="添加控制角色">＋</button><span class="character-rows-status" role="status"></span></div>',elem_id='studio-character-rows')
-                            studio_lora_triggers = gr.Textbox(label="LoRA 触发词（可选）",placeholder="例：my_style, character_tag；填后自动加入正向提示词",lines=1,max_lines=2,elem_id="studio-lora-triggers")
-                            with gr.Accordion("控制词与实际权重",open=False,elem_id="studio-control-preview") as control_preview_panel:
-                                control_preview_button=gr.Button("预览当前控制词",size="sm")
-                                configured_control_preview=gr.HTML('<p>点击预览查看当前填写的各组 tag 和权重。</p>')
-                                actual_control_preview=gr.HTML('<p>开始生图后显示本轮实际使用的控制词权重。</p>')
-                            with gr.Row():
-                                studio_output = gr.Textbox(label="输出文件夹 *", value="", placeholder="请浏览选择输出文件夹", scale=4, elem_id="studio-output")
-                                browse_output = gr.Button("浏览…", scale=0, min_width=110)
-                            studio_zip=gr.Checkbox(value=False,label="以压缩包交付",info="默认将图片直接存入输出文件夹；也可以生成后再打包。")
-                            with gr.Row(elem_id="studio-limits"):
-                                studio_rounds = gr.Slider(1, 100, value=6, step=1, label="Max rounds / group", info="Maximum attempts per group; qualifying images, stalled scores or other limits can end the task earlier.", elem_id="studio-rounds", min_width=180)
-                                studio_threshold = gr.Slider(0, 100, value=PASS_SCORE, step=1, label="Minimum quality score", info="综合分达到设置值才保存，并检查明显畸形、重复和安全。", elem_id="studio-quality", elem_classes=["pass-slider"], min_width=180)
-                            studio_apply_limits = gr.Button("Apply to current task", size="sm", elem_id="studio-apply-limits")
-                            studio_limit_status = gr.Markdown("", elem_id="studio-limit-status")
-                            with gr.Accordion("Generation & limits", open=False, elem_classes=["scroll-section"]):
+                                studio_character = gr.Textbox(value='',show_label=False,elem_id="studio-character",elem_classes=['result-delete-bridge'])
+                                gr.HTML('<div class="character-rows-editor"><strong>控制角色（可选）</strong><p>提示词没有角色特征时使用此项，大模型会补充基本外观。每行指定组号，留空或填“全部”作用于全部组。</p><div class="character-rows"></div><button type="button" class="character-add" aria-label="添加控制角色">＋</button><span class="character-rows-status" role="status"></span></div>',elem_id='studio-character-rows')
+                                studio_lora_triggers = gr.Textbox(label="LoRA 触发词（可选）",placeholder="例：my_style, character_tag；填后自动加入正向提示词",lines=1,max_lines=2,elem_id="studio-lora-triggers")
+                                with gr.Accordion("控制词与实际权重",open=False,elem_id="studio-control-preview") as control_preview_panel:
+                                    control_preview_button=gr.Button("预览当前控制词",size="sm")
+                                    configured_control_preview=gr.HTML('<p>点击预览查看当前填写的各组 tag 和权重。</p>')
+                                    actual_control_preview=gr.HTML('<p>开始生图后显示本轮实际使用的控制词权重。</p>')
+                            with gr.Accordion("Review limits", open=False, elem_id="studio-review-options"):
+                                with gr.Column(elem_id="studio-limits"):
+                                    studio_rounds = gr.Slider(1, 100, value=6, step=1, label="Max rounds / group", info="Maximum attempts per group; qualifying images, stalled scores or other limits can end the task earlier.", elem_id="studio-rounds", min_width=180)
+                                    studio_threshold = gr.Slider(0, 100, value=PASS_SCORE, step=1, label="Minimum quality score", info="综合分达到设置值才保存，并检查明显畸形、重复和安全。", elem_id="studio-quality", elem_classes=["pass-slider"], min_width=180)
+                                studio_apply_limits = gr.Button("Apply to current task", size="sm", elem_id="studio-apply-limits")
+                                studio_limit_status = gr.Markdown("", elem_id="studio-limit-status")
+                            with gr.Accordion("Generation & limits", open=False, elem_id="studio-generation-options"):
                                 with gr.Row():
-                                    studio_width = gr.Number(value=defaults.get("width", 768), minimum=64, maximum=4096, precision=0, label="Width")
-                                    studio_height = gr.Number(value=defaults.get("height", 768), minimum=64, maximum=4096, precision=0, label="Height")
+                                    studio_width = gr.Number(value=defaults.get("width", 768), minimum=64, maximum=4096, precision=0, min_width=120, label="Width")
+                                    studio_height = gr.Number(value=defaults.get("height", 768), minimum=64, maximum=4096, precision=0, min_width=120, label="Height")
                                 with gr.Row():
                                     studio_steps = gr.Number(value=defaults.get("steps", 20), minimum=1, maximum=100, precision=0, label="Steps")
                                     studio_cfg = gr.Number(value=defaults.get("cfg", 7), minimum=0, maximum=30, label="CFG")
@@ -422,57 +445,73 @@ def build_ui(service: Supervisor):
                                 studio_token_budget = gr.Number(value=50000,minimum=1000,maximum=2000000,precision=0,label="任务 token 上限",info="达到上限后停止新 API 请求；当前调用可能略超出")
                                 studio_hours = gr.Number(value=2, minimum=.01, maximum=24, label="Wall-clock limit (hours)")
                                 studio_examples = gr.Textbox(label="Prompt examples (optional)", value="", lines=2)
-                            studio_feedback = gr.Markdown("", elem_id="studio-feedback")
-                            studio_errors = gr.Textbox(visible=False)
-                            studio_start = gr.Button("Start automatic generation", variant="primary",elem_id="studio-start")
-                            studio_start_status = gr.HTML(startup_html(),elem_id="studio-start-status")
-                            with gr.Row():
-                                studio_stop = gr.Button("Stop after current output", variant="stop")
-                                studio_resume = gr.Button("Resume")
-                    studio_gallery = gr.Gallery(visible=False)
-                    saved_folder = gr.Textbox(label="Saved folder", interactive=False, info="合格图通过评审后立即保存；新任务默认直接写入输出目录，文件名标注任务和组号。待处理图保留在本机任务中。")
-                    runtime_generation_meter = gr.HTML(elem_id="runtime-generation-meter")
-                    runtime_progress = gr.Markdown("等待开始", elem_id="runtime-progress")
-                    with gr.Accordion("评审与提示词迭代", open=False, elem_classes=["scroll-section"]):
-                        learned = gr.Markdown()
-                        study = gr.Dataframe(headers=["Image", "Subject", "Visual style", "Original prompt", "Writing style"], label="Reference analysis", interactive=False, wrap=True)
-                        studio_prompts = gr.Dataframe(headers=["Group", "Theme", "Round", "Positive prompt", "Model reasoning"], label="Prompt evolution", interactive=False, wrap=True)
-                        studio_reviews = gr.Dataframe(headers=["Image", "Group", "Decision", "Score", "Evidence"], label="Cloud review", interactive=False, wrap=True)
+                            with gr.Accordion("Presets",open=False,elem_id="studio-presets"):
+                                with gr.Row():
+                                    preset_choice=gr.Dropdown(label="已保存方案",choices=[])
+                                    preset_name=gr.Textbox(label="方案名称",placeholder="例如：人物暖光")
+                                with gr.Row():
+                                    preset_load=gr.Button("载入方案",size="sm")
+                                    preset_save=gr.Button("保存方案",size="sm")
+                                preset_status=gr.Markdown("保存参考数量、主题、控制词和生成参数；同名保存会更新方案。")
+                                last_run_import = gr.Button("导入上次配置", size="sm", scale=0, elem_id="last-run-import")
+                            with gr.Accordion("Current run", open=False, elem_id="studio-run-record"):
+                                saved_folder = gr.Textbox(label="Saved folder", interactive=False, info="合格图通过评审后立即保存；新任务默认直接写入输出目录，文件名标注任务和组号。待处理图保留在本机任务中。")
+                                runtime_generation_meter = gr.HTML(elem_id="runtime-generation-meter")
+                                runtime_progress = gr.Markdown("等待开始", elem_id="runtime-progress")
+                            with gr.Accordion("评审与提示词迭代", open=False, elem_classes=["scroll-section"], elem_id="studio-review-record"):
+                                learned = gr.Markdown()
+                                study = gr.Dataframe(headers=["Image", "Subject", "Visual style", "Original prompt", "Writing style"], label="Reference analysis", interactive=False, wrap=True)
+                                studio_prompts = gr.Dataframe(headers=["Group", "Theme", "Round", "Positive prompt", "Model reasoning"], label="Prompt evolution", interactive=False, wrap=True)
+                                studio_reviews = gr.Dataframe(headers=["Image", "Group", "Decision", "Score", "Evidence"], label="Cloud review", interactive=False, wrap=True)
                 with gr.Tab("Prompt studio", id="prompt-studio",render_children=True):
-                    gr.Markdown("填写提示词后，按当前工作流生成图片。模型和关键节点参数可在「工作流参数」栏目修改。")
-                    with gr.Row(elem_id='caption-panel'):
-                        with gr.Column(scale=0,min_width=200,elem_id='caption-uploader'):
-                            caption_available = gr.Checkbox(value=bool(configured_branch(service)),visible=False)
-                            caption_input = gr.File(label='图片反推',type='filepath',file_types=['image'],height=96,
-                                interactive=bool(configured_branch(service)),elem_id='caption-input',
-                                elem_classes=['supervisor-upload','supervisor-image-upload'] + ([] if configured_branch(service) else ['caption-disabled']))
-                            caption_workflow_input = gr.File(label='上传图片识别工作流',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=96,visible=False,elem_id='caption-workflow-input',elem_classes=['supervisor-upload','supervisor-image-upload'])
-                            caption_workflow_mode = gr.Checkbox(label='传图识别工作流',value=False,elem_id='caption-workflow-mode')
-                            caption_status = gr.Markdown('仅运行工作流反推分支，填入正向提示词。' if configured_branch(service) else '当前工作流没有反推分支；可用右侧图片识别。',elem_id='caption-status',elem_classes=['image-prompt-note'])
-                        with gr.Column(scale=0,min_width=200,elem_id='prompt-image-uploader'):
-                            # File preserves original metadata; Image preprocessing can strip it.
-                            prompt_image_input = gr.File(label='输入图片识别',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=96,elem_id='prompt-image-input',elem_classes=['supervisor-upload','supervisor-image-upload'])
-                            prompt_image_status = gr.Markdown('优先读取元数据提示词；没有则用视觉模型反推，填入正负提示词。',elem_id='prompt-image-status',elem_classes=['image-prompt-note'])
-                            with gr.Accordion('模型反推限额',open=False):
-                                image_prompt_budget = gr.Number(value=.1,minimum=0,label='预算上限（USD）')
-                                image_prompt_tokens = gr.Number(value=5000,minimum=1000,maximum=2000000,precision=0,label='Token 上限')
-                    with gr.Row():
-                        with gr.Column(scale=2, min_width=360):
-                            direct_positive = gr.Textbox(label="Positive prompt *", lines=5, elem_id="direct-positive")
-                            direct_negative = gr.Textbox(label="Negative prompt", lines=3, elem_id="direct-negative")
-                            direct_result_status = gr.Markdown('',elem_id='direct-result-status')
-                            direct_count = gr.Number(value=2,minimum=1,maximum=50,precision=0,label="Number of images")
-                            direct_review = gr.Checkbox(value=False,label="Enable quality review",info="Off: save every generated image. On: send images to the configured vision model and save those passing review.",elem_id="direct-review")
+                    with gr.Row(elem_classes=["workspace-grid"]):
+                        with gr.Column(min_width=0, elem_classes=["workspace-main"]):
+                            with gr.Column(elem_classes=["workspace-panel"]):
+                                workspace_heading("提示词", "Prompts")
+                                direct_positive = gr.Textbox(label="Positive prompt *", lines=5, elem_id="direct-positive")
+                                direct_negative = gr.Textbox(label="Negative prompt", lines=3, elem_id="direct-negative")
+                                direct_result_status = gr.Markdown('',elem_id='direct-result-status')
+
+                            with gr.Accordion("Image prompt & workflow", open=False, elem_id="prompt-image-tools"):
+                                with gr.Row(elem_id='caption-panel'):
+                                    with gr.Column(scale=1,min_width=0,elem_id='caption-uploader'):
+                                        caption_available = gr.Checkbox(value=bool(configured_branch(service)),visible=False)
+                                        caption_input = gr.File(label='图片反推',type='filepath',file_types=['image'],height=96,
+                                            interactive=bool(configured_branch(service)),elem_id='caption-input',
+                                            elem_classes=['supervisor-upload','supervisor-image-upload'] + ([] if configured_branch(service) else ['caption-disabled']))
+                                        caption_workflow_input = gr.File(label='上传图片识别工作流',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=96,visible=False,elem_id='caption-workflow-input',elem_classes=['supervisor-upload','supervisor-image-upload'])
+                                        caption_workflow_mode = gr.Checkbox(label='传图识别工作流',value=False,elem_id='caption-workflow-mode')
+                                        caption_status = gr.Markdown('仅运行工作流反推分支，填入正向提示词。' if configured_branch(service) else '当前工作流没有反推分支；可用右侧图片识别。',elem_id='caption-status',elem_classes=['image-prompt-note'])
+                                    with gr.Column(scale=1,min_width=0,elem_id='prompt-image-uploader'):
+                                        # File preserves original metadata; Image preprocessing can strip it.
+                                        prompt_image_input = gr.File(label='输入图片识别',file_types=['.png','.webp','.jpg','.jpeg'],type='filepath',height=96,elem_id='prompt-image-input',elem_classes=['supervisor-upload','supervisor-image-upload'])
+                                        prompt_image_status = gr.Markdown('优先读取元数据提示词；没有则用视觉模型反推，填入正负提示词。',elem_id='prompt-image-status',elem_classes=['image-prompt-note'])
+                                        with gr.Accordion('模型反推限额',open=False):
+                                            image_prompt_budget = gr.Number(value=.1,minimum=0,label='预算上限（USD）')
+                                            image_prompt_tokens = gr.Number(value=5000,minimum=1000,maximum=2000000,precision=0,label='Token 上限')
+
+                        with gr.Column(min_width=0, elem_classes=["workspace-rail"]):
+                            with gr.Column(elem_classes=["workspace-panel", "workspace-launch"]):
+                                workspace_heading("生成与交付", "Generate & deliver")
+                                direct_count = gr.Number(value=2,minimum=1,maximum=50,precision=0,label="Number of images", elem_id="direct-count")
+                                with gr.Row(elem_classes=["output-path"]):
+                                    direct_output = gr.Textbox(label="输出文件夹 *",placeholder="请浏览选择输出文件夹",elem_id="direct-output",scale=4,min_width=0)
+                                    direct_browse = gr.Button("浏览…",scale=0,min_width=80)
+                                direct_zip=gr.Checkbox(value=False,label="以压缩包交付",info="默认将图片直接存入输出文件夹；也可以生成后再打包。")
+                                direct_review = gr.Checkbox(value=False,label="Enable quality review",info="Off: save every generated image. On: send images to the configured vision model and save those passing review.",elem_id="direct-review")
+                                direct_start = gr.Button("Generate from prompt", variant="primary", elem_id="direct-start")
+                                direct_feedback = gr.Markdown("",elem_id="direct-feedback", elem_classes=["workspace-feedback"])
+                                direct_start_status = gr.HTML(startup_html(),elem_id="direct-start-status")
+                                with gr.Row(elem_classes=["task-commands"]):
+                                    direct_stop = gr.Button("Stop after current output",variant="stop", size="sm")
+                                    direct_resume = gr.Button("Resume", size="sm")
                             with gr.Column(visible=False) as direct_review_limits:
-                                direct_threshold = gr.Slider(0,100,value=PASS_SCORE,step=1,label="Minimum quality score",info="综合分达到设置值才保存，并检查明显畸形、重复和安全。",elem_id="direct-quality",elem_classes=["pass-slider"])
-                                direct_rounds = gr.Slider(1,100,value=12,step=1,label="Max rounds / group")
-                                direct_budget = gr.Number(value=1,minimum=0,label="Budget (USD)")
-                                direct_tokens = gr.Number(value=50000,minimum=1000,maximum=2000000,precision=0,label="任务 token 上限")
-                            with gr.Row():
-                                direct_output = gr.Textbox(label="输出文件夹 *",placeholder="请浏览选择输出文件夹",elem_id="direct-output",scale=4)
-                                direct_browse = gr.Button("浏览…",scale=0,min_width=110)
-                            direct_zip=gr.Checkbox(value=False,label="以压缩包交付",info="默认将图片直接存入输出文件夹；也可以生成后再打包。")
-                            with gr.Accordion("Generation parameters",open=False,elem_classes=["scroll-section"]):
+                                with gr.Accordion("Review limits", open=False, elem_id="direct-review-options"):
+                                    direct_threshold = gr.Slider(0,100,value=PASS_SCORE,step=1,label="Minimum quality score",info="综合分达到设置值才保存，并检查明显畸形、重复和安全。",elem_id="direct-quality",elem_classes=["pass-slider"])
+                                    direct_rounds = gr.Slider(1,100,value=12,step=1,label="Max rounds / group")
+                                    direct_budget = gr.Number(value=1,minimum=0,label="Budget (USD)")
+                                    direct_tokens = gr.Number(value=50000,minimum=1000,maximum=2000000,precision=0,label="任务 token 上限")
+                            with gr.Accordion("Generation parameters",open=False,elem_id="direct-generation-options"):
                                 with gr.Row():
                                     direct_width = gr.Number(value=defaults.get("width",768),minimum=64,maximum=4096,precision=0,label="Width")
                                     direct_height = gr.Number(value=defaults.get("height",768),minimum=64,maximum=4096,precision=0,label="Height")
@@ -484,18 +523,13 @@ def build_ui(service: Supervisor):
                                 direct_scheduler = gr.Textbox(value=defaults.get("scheduler","normal"),label="调度器")
                                 direct_scope = gr.Dropdown(["sfw","adult_allowed"],value="sfw",label="User-confirmed content scope")
                                 direct_hours = gr.Number(value=2,minimum=.01,maximum=24,label="Wall-clock limit (hours)")
-                            direct_feedback = gr.Markdown("",elem_id="direct-feedback")
-                            direct_start = gr.Button("Generate from prompt",variant="primary",elem_id="direct-start")
-                            direct_start_status = gr.HTML(startup_html(),elem_id="direct-start-status")
-                            with gr.Row():
-                                direct_stop = gr.Button("Stop after current output",variant="stop")
-                                direct_resume = gr.Button("Resume")
                     direct_gallery = gr.Gallery(visible=False)
-                    direct_saved = gr.Textbox(label="Saved folder",interactive=False)
-                    direct_progress = gr.Markdown("等待提示词生图任务",elem_id="direct-progress")
+                    with gr.Accordion("Current run", open=False, elem_classes=["run-disclosure"]):
+                        direct_saved = gr.Textbox(label="Saved folder",interactive=False)
+                        direct_progress = gr.Markdown("等待提示词生图任务",elem_id="direct-progress")
                     with gr.Accordion("Review results",open=False,elem_classes=["scroll-section"]):
                         direct_reviews = gr.Dataframe(headers=["Image","Group","Decision","Score","Evidence"],interactive=False,wrap=True)
-                with gr.Tab("人工干预",id="intervention",render_children=True):
+                with gr.Tab("Manual review",id="intervention",render_children=True):
                     gr.Markdown('缓存自动清理：下次工作开始时检查，此后每天检查一次，清理已结束任务的参考图副本、临时文件及已核对导出的交付副本；保留生成原图与任务记录。')
                     with gr.Row():
                         with gr.Column(scale=1, min_width=280, visible=False):
@@ -591,51 +625,56 @@ def build_ui(service: Supervisor):
         with gr.Column(visible=False,elem_id="results-page") as results_page:
             return_tab = gr.Textbox(value="studio",visible=False)
             with gr.Row(elem_classes=["results-nav"]):
-                back_to_editor = gr.Button("← Back to settings",scale=0,elem_id="back-to-editor")
-            results_title = gr.Markdown("## 生成结果",elem_id="results-title")
-            result_status = gr.Markdown("No task selected",elem_classes=["status-band"])
-            result_generation_meter = gr.HTML(elem_id="result-generation-meter")
-            result_progress = gr.Markdown("等待开始",elem_id="result-progress")
-            result_group_progress = gr.HTML(group_queue_html(service),elem_id='result-group-progress')
-            group_cancel_request = gr.Textbox(value='',elem_id='group-cancel-request',elem_classes=['result-delete-bridge'],show_label=False)
-            group_cancel_trigger = gr.Button('Cancel group',elem_id='group-cancel-trigger',elem_classes=['result-delete-bridge'])
-            group_cancel_response = gr.Textbox(value='{}',elem_id='group-cancel-response',elem_classes=['result-delete-bridge'],show_label=False)
-            group_retry_request = gr.Textbox(value='',elem_id='group-retry-request',elem_classes=['result-delete-bridge'],show_label=False)
-            group_retry_trigger = gr.Button('Redraw group',elem_id='group-retry-trigger',elem_classes=['result-delete-bridge'])
-            group_retry_response = gr.Textbox(value='{}',elem_id='group-retry-response',elem_classes=['result-delete-bridge'],show_label=False)
-            result_queue_text = gr.Markdown(service.queue_status(),elem_id='result-queue-status')
-            with gr.Row():
-                result_round_end = gr.Button('结束本轮工作',variant='stop',scale=0,elem_id='result-round-end')
-                result_round_resume = gr.Button('执行剩余队列',scale=0)
-                result_stop = gr.Button("Stop after current output",variant="stop",scale=0)
-                result_resume = gr.Button("Resume",scale=0)
-            result_action_help = gr.Markdown("执行剩余队列：处理已排队任务。恢复当前任务：沿用当前进度。再生成一轮：沿用设置新建一轮。",elem_classes=["task-action-help"])
+                workspace_heading("生成结果", "Results")
+                back_to_editor = gr.Button("← Back to settings", scale=0, size="sm", elem_id="back-to-editor")
+            with gr.Column(elem_classes=["result-monitor"]):
+                result_status = gr.Markdown("No task selected", elem_classes=["status-band"])
+                result_generation_meter = gr.HTML(elem_id="result-generation-meter")
+                result_progress = gr.Markdown("等待开始", elem_id="result-progress")
+                with gr.Row(elem_classes=["result-queue-summary"]):
+                    result_queue_text = gr.Markdown(service.queue_status(), elem_id="result-queue-status")
+                    with gr.Accordion("Queue controls", open=False, elem_classes=["toolbar-disclosure"]):
+                        with gr.Row(elem_classes=["task-commands"]):
+                            result_round_resume = gr.Button("执行剩余队列", scale=0, size="sm")
+                            result_resume = gr.Button("Resume", scale=0, size="sm")
+                            result_stop = gr.Button("Stop after current output", variant="stop", scale=0, size="sm")
+                            result_round_end = gr.Button("结束本轮工作", variant="stop", scale=0, size="sm", elem_id="result-round-end")
+                        result_action_help = gr.Markdown("执行剩余队列：处理已排队任务。恢复当前任务：沿用当前进度。再生成一轮：沿用设置新建一轮。", elem_classes=["task-action-help"])
+                result_group_progress = gr.HTML(group_queue_html(service), elem_id="result-group-progress")
             result_gallery_signature=gr.State(None)
             task_choices_signature=gr.State(None)
-            result_preview_asset=gr.Textbox(value='',show_label=False,elem_classes=['result-delete-bridge'])
-            result_history_toggle = gr.Checkbox(value=True,label="展示此前任务与各轮图片",info="按原缩略图方式展示最近 50 张图片。")
-            result_image_map = gr.Textbox(value='{}',elem_id='result-image-map',elem_classes=['result-delete-bridge'],show_label=False)
-            result_delete_request = gr.Textbox(value='',elem_id='result-delete-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_delete_trigger = gr.Button('Delete image',elem_id='result-delete-trigger',elem_classes=['result-delete-bridge'])
-            result_batch_request = gr.Textbox(value='',elem_id='result-batch-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_batch_trigger = gr.Button('Batch images',elem_id='result-batch-trigger',elem_classes=['result-delete-bridge'])
-            result_batch_response = gr.Textbox(value='{}',elem_id='result-batch-response',elem_classes=['result-delete-bridge'],show_label=False)
-            result_retry_request = gr.Textbox(value='',elem_id='result-retry-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_retry_trigger = gr.Button('Retry image',elem_id='result-retry-trigger',elem_classes=['result-delete-bridge'])
-            result_retry_response = gr.Textbox(value='{}',elem_id='result-retry-response',elem_classes=['result-delete-bridge'],show_label=False)
-            result_batch_view_request = gr.Textbox(value='',elem_id='result-batch-view-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_batch_view_trigger = gr.Button('View batch',elem_id='result-batch-view-trigger',elem_classes=['result-delete-bridge'])
-            result_prompt_request = gr.Textbox(value='',elem_id='result-prompt-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_prompt_trigger = gr.Button('Edit result prompt',elem_id='result-prompt-trigger',elem_classes=['result-delete-bridge'])
-            result_prompt_response = gr.Textbox(value='{}',elem_id='result-prompt-response',elem_classes=['result-delete-bridge'],show_label=False)
-            result_discussion_request = gr.Textbox(value='',elem_id='result-discussion-request',elem_classes=['result-delete-bridge'],show_label=False)
-            result_discussion_trigger = gr.Button('Discuss result prompt',elem_id='result-discussion-trigger',elem_classes=['result-delete-bridge'])
-            result_discussion_response = gr.Textbox(value='{}',elem_id='result-discussion-response',elem_classes=['result-delete-bridge'],show_label=False)
+            result_history_toggle = gr.Checkbox(value=True,label="展示此前任务与各轮图片",info="按原缩略图方式展示最近 50 张图片。", elem_id="result-history-filter")
+            with gr.Column(elem_classes=["result-delete-bridge"]):
+                group_cancel_request = gr.Textbox(value='',elem_id='group-cancel-request',elem_classes=['result-delete-bridge'],show_label=False)
+                group_cancel_trigger = gr.Button('Cancel group',elem_id='group-cancel-trigger',elem_classes=['result-delete-bridge'])
+                group_cancel_response = gr.Textbox(value='{}',elem_id='group-cancel-response',elem_classes=['result-delete-bridge'],show_label=False)
+                group_retry_request = gr.Textbox(value='',elem_id='group-retry-request',elem_classes=['result-delete-bridge'],show_label=False)
+                group_retry_trigger = gr.Button('Redraw group',elem_id='group-retry-trigger',elem_classes=['result-delete-bridge'])
+                group_retry_response = gr.Textbox(value='{}',elem_id='group-retry-response',elem_classes=['result-delete-bridge'],show_label=False)
+                result_preview_asset=gr.Textbox(value='',show_label=False,elem_classes=['result-delete-bridge'])
+                result_image_map = gr.Textbox(value='{}',elem_id='result-image-map',elem_classes=['result-delete-bridge'],show_label=False)
+                result_delete_request = gr.Textbox(value='',elem_id='result-delete-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_delete_trigger = gr.Button('Delete image',elem_id='result-delete-trigger',elem_classes=['result-delete-bridge'])
+                result_batch_request = gr.Textbox(value='',elem_id='result-batch-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_batch_trigger = gr.Button('Batch images',elem_id='result-batch-trigger',elem_classes=['result-delete-bridge'])
+                result_batch_response = gr.Textbox(value='{}',elem_id='result-batch-response',elem_classes=['result-delete-bridge'],show_label=False)
+                result_retry_request = gr.Textbox(value='',elem_id='result-retry-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_retry_trigger = gr.Button('Retry image',elem_id='result-retry-trigger',elem_classes=['result-delete-bridge'])
+                result_retry_response = gr.Textbox(value='{}',elem_id='result-retry-response',elem_classes=['result-delete-bridge'],show_label=False)
+                result_batch_view_request = gr.Textbox(value='',elem_id='result-batch-view-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_batch_view_trigger = gr.Button('View batch',elem_id='result-batch-view-trigger',elem_classes=['result-delete-bridge'])
+                result_prompt_request = gr.Textbox(value='',elem_id='result-prompt-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_prompt_trigger = gr.Button('Edit result prompt',elem_id='result-prompt-trigger',elem_classes=['result-delete-bridge'])
+                result_prompt_response = gr.Textbox(value='{}',elem_id='result-prompt-response',elem_classes=['result-delete-bridge'],show_label=False)
+                result_discussion_request = gr.Textbox(value='',elem_id='result-discussion-request',elem_classes=['result-delete-bridge'],show_label=False)
+                result_discussion_trigger = gr.Button('Discuss result prompt',elem_id='result-discussion-trigger',elem_classes=['result-delete-bridge'])
+                result_discussion_response = gr.Textbox(value='{}',elem_id='result-discussion-response',elem_classes=['result-delete-bridge'],show_label=False)
             result_gallery = gr.Gallery(label="Generated images",columns=2,height=820,object_fit="contain",buttons=["download","download_all"],elem_id="result-gallery")
             gr.Markdown('点击图片放大，左右按钮或方向键切换；关闭放大后查看该图评分、提示词与生成参数。下载原图 PNG 后拖入 ComfyUI，可恢复该图工作流。')
-            result_saved = gr.Textbox(label="Saved folder",interactive=False)
-            result_zip_button=gr.Button('将所选任务的交付图片打包',size='sm')
-            result_zip_status=gr.Markdown('')
+            with gr.Accordion("Delivery files", open=False, elem_id="result-delivery"):
+                result_saved = gr.Textbox(label="Saved folder", interactive=False)
+                result_zip_button = gr.Button("将所选任务的交付图片打包", size="sm")
+                result_zip_status = gr.Markdown("")
             with gr.Accordion("评分与此轮提示词",open=False,visible=False,elem_classes=["scroll-section"],elem_id="result-review-panel"):
                 result_reviews = gr.HTML(value=result_review_html(service,None),elem_id="result-review-details")
 
@@ -1028,7 +1067,7 @@ def build_ui(service: Supervisor):
             button.click(service.resume_round,outputs=message,show_progress='hidden').then(lambda lang:(service.queue_status(lang),service.queue_status(lang)),language,[queue_text,result_queue_text],show_progress='hidden')
         # Translate component metadata only: editable values and machine JSON stay intact.
         registry = []
-        preferences = {language, appearance, appearance_panel, accent, mist, drizzle, reset_appearance, title}
+        preferences = {appearance, appearance_panel, accent, mist, drizzle, reset_appearance, title}
         for component in app.blocks.values():
             if component in preferences:
                 continue
@@ -1056,10 +1095,9 @@ def build_ui(service: Supervisor):
         status.value = "尚未选择任务"
 
         def switch_language(lang, activity):
-            heading = '<div class="app-title"><h1>ComfyUI Supervisor</h1></div>'
-            return translation_updates(registry, lang) + [heading,
-                gr.update(choices=[(translate(x, lang), v) for x, v in [("Light", "light"), ("Dark", "dark"), ("Custom", "custom")]]),
-                gr.update(label=translate("Appearance", lang)), gr.update(label=translate("Accent", lang)),
+            return translation_updates(registry, lang) + [APP_TITLE,
+                gr.update(label=translate("Appearance", lang), choices=[(translate(x, lang), v) for x, v in [("Light", "light"), ("Dark", "dark"), ("Custom", "custom")]]),
+                gr.update(label=translate("Preferences", lang)), gr.update(label=translate("Accent", lang)),
                 gr.update(label=translate("Mist", lang)), gr.update(label=translate("Drizzle", lang)),
                 gr.update(value=translate("Reset appearance", lang)), localized_action(activity, lang), gr.update(choices=task_choices(lang))]
 
@@ -1079,9 +1117,10 @@ def build_ui(service: Supervisor):
 
         language_outputs = [c for c, _ in registry] + [title, appearance, appearance_panel, accent, mist, drizzle, reset_appearance]
         app.load(fn=None,js=UPLOAD_JS,queue=False)
+        app.load(fn=None,js=WORKSPACE_JS,queue=False)
         init = app.load(fn=None, outputs=[language, appearance, accent, mist, drizzle,glass_blur,glass_opacity,appearance_preset], js=APPEARANCE_JS).then(fn=lambda:None,js=STUDIO_VIEW_JS).then(fn=lambda:None,js=NODE_EDITOR_JS)
         init.then(switch_preferences, [language, message, task], language_outputs,show_progress="hidden").then(refresh_all, refresh_inputs, outputs,js=refresh_selection_js,show_progress="hidden")
-        language.change(switch_preferences, [language, message, task], language_outputs, show_progress="hidden",js="(lang, activity, taskId) => { window.supervisorLanguage = lang; try { localStorage.setItem('supervisor.language', lang); } catch {} return [lang, activity, taskId]; }").then(refresh_all, refresh_inputs, outputs,js=refresh_selection_js,show_progress="hidden")
+        language.change(switch_preferences, [language, message, task], language_outputs, show_progress="hidden",js="(lang, activity, taskId) => { window.supervisorLanguage = lang; document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'; try { localStorage.setItem('supervisor.language', lang); } catch {} return [lang, activity, taskId]; }").then(refresh_all, refresh_inputs, outputs,js=refresh_selection_js,show_progress="hidden")
         appearance_inputs = [appearance,accent,mist,drizzle,glass_blur,glass_opacity]
         appearance.change(fn=None,inputs=appearance_inputs,js="(mode, accent, mist, rain, blur, opacity) => { window.supervisorAppearance?.(mode, accent, mist, rain, blur, opacity); }",queue=False)
         for control in (accent,mist,drizzle,glass_blur,glass_opacity):
@@ -1788,7 +1827,18 @@ def build_ui(service: Supervisor):
             setTimeout(() => {
                 fields.forEach(id => document.getElementById(id)?.classList.add('api-invalid'));
                 const first=document.getElementById(fields[0]);
-                if(first) { first.scrollIntoView({behavior:'smooth',block:'center'}); first.querySelector('input,textarea')?.focus(); }
+                if (!first) return;
+                const disclosures = [];
+                for (let panel = first.closest('.gr-accordion'); panel; panel = panel.parentElement.closest('.gr-accordion')) {
+                    disclosures.unshift(panel);
+                }
+                for (const panel of disclosures) {
+                    panel.querySelector(':scope > button.label-wrap:not(.open)')?.click();
+                }
+                requestAnimationFrame(() => {
+                    first.scrollIntoView({behavior:'instant', block:'center'});
+                    first.querySelector('input,textarea')?.focus({preventScroll:true});
+                });
             },200);
         }""")
         for field,control in (('studio-output',studio_output),('direct-output',direct_output),('direct-positive',direct_positive),('studio-goal',studio_goal)):
@@ -1895,13 +1945,13 @@ def build_ui(service: Supervisor):
             except Exception as exc:
                 result = ("节点已识别；自动运行绑定未导入：" if rows else "") + form_error(exc, lang)
                 gr.Warning(result, duration=15)
-                return gr.update(), workflow_summary_html(rows) if rows else gr.update(), result, result
+                return gr.update(), gr.update(value=workflow_summary_html(rows), visible=True) if rows else gr.update(), result, result
 
         imported = save_comfy.click(import_workflow, [workflow_upload, comfy_url, language], [workflow_text, workflow_nodes, workflow_source, studio_feedback])
         async def identify_workflow(address, lang):
             try:
                 config, rows, result = await detect_workflow(service, address)
-                return config if config is not None else gr.update(), workflow_summary_html(rows), result, result
+                return config if config is not None else gr.update(), gr.update(value=workflow_summary_html(rows), visible=config is None), result, result
             except Exception as exc:
                 result = "工作流连接或识别失败：" + form_error(exc, lang)
                 if service.workflow:
@@ -1920,18 +1970,39 @@ def build_ui(service: Supervisor):
             try:
                 graph=image_workflow(upload)
                 rows=workflow_summary(graph)
+                graph,resolution_bound=bind_image_resolution(graph,upload)
                 binding=infer_workflow(graph,'workflows/desktop-api.json',address)
-                prompts=[]
-                for field in ('positive','negative'):
-                    target=binding.bindings[field][0]
-                    prompts.append(resolve_workflow_text(graph,graph[target.node_id]['inputs'][target.input]))
+                prompts = [gr.update(), gr.update()]
+                unresolved = False
+                if fill_prompt:
+                    for index, field in enumerate(("positive", "negative")):
+                        targets = binding.bindings.get(field, [])
+                        if not targets:
+                            prompts[index] = ""
+                            continue
+                        target = targets[0]
+                        try:
+                            prompts[index] = resolve_workflow_text(graph, graph[target.node_id]["inputs"][target.input])
+                        except ValueError:
+                            unresolved = True
                 config=save_workflow_graph(service,graph,address)
                 values=workflow_defaults(service)
                 parameters=[gr.update(value=values[field]) if field in values else gr.update() for field in ('width','height','steps','cfg','seed','sampler','scheduler')*2]
-                result=(f'已导入图片工作流（{len(graph)} 个节点）'+('，并填入正负提示词及生成参数。' if fill_prompt else '，生成参数已同步。')) if lang=='zh' else f'Imported image workflow ({len(graph)} nodes); '+('prompts and parameters filled.' if fill_prompt else 'parameters synced.')
+                if lang == "zh":
+                    result = f"已导入图片工作流（{len(graph)} 个节点），生成参数已同步。"
+                    if fill_prompt:
+                        result += " 动态提示词无法从执行图还原，相应输入保留原值。" if unresolved else " 已填入正负提示词。"
+                    if resolution_bound:
+                        result += f" 分辨率选择器已按原图固定为 {values['width']}×{values['height']}，可在生成参数中修改。"
+                else:
+                    result = f"Imported image workflow ({len(graph)} nodes) and synced parameters."
+                    if fill_prompt:
+                        result += " Dynamic prompts could not be recovered and the corresponding inputs were retained." if unresolved else " Workflow prompts filled."
+                    if resolution_bound:
+                        result += f" Resolution selector fixed to the original image size ({values['width']}×{values['height']})."
                 gr.Info(result,duration=8)
                 yield (config,gr.update(value=workflow_summary_html(rows),visible=False),'已从图片元数据导入工作流',result,result,
-                    prompts[0] if fill_prompt else gr.update(),prompts[1] if fill_prompt else gr.update(),*parameters)
+                    *prompts, *parameters)
             except Exception as exc:
                 detail=str(exc) if isinstance(exc,ImageWorkflowError) else form_error(exc,lang)
                 result=('图片节点已识别，自动运行绑定未导入：' if rows else '图片工作流识别失败：')+detail
@@ -1991,4 +2062,4 @@ def launch(service: Supervisor, port=7860):
     # Serve managed files in place instead of copying every image into ui-cache.
     gr.set_static_paths(paths=[service.files.path('tasks')])
     app = build_ui(service)
-    return app.launch(server_name="127.0.0.1", server_port=port, share=False, show_error=False, run_history=False, footer_links=[], max_file_size="100mb", allowed_paths=[str(service.data_root)], blocked_paths=[str(service.data_root / "supervisor.db"), str(service.data_root / "supervisor.db-wal"), str(service.data_root / "supervisor.db-shm")], css=CSS + APPEARANCE_CSS + STUDIO_VIEW_CSS + NODE_EDITOR_CSS + FROSTED_CSS + RESULT_DELETE_CSS + RESULT_RETRY_CSS + GROUP_QUEUE_CSS + PROGRESS_CSS + RESULT_BATCH_CSS + STARTUP_CSS + ACTION_CSS + CHARACTER_ROWS_CSS + UPLOAD_CSS, theme=gr.themes.Default(primary_hue="emerald", secondary_hue="rose", neutral_hue="gray"))
+    return app.launch(server_name="127.0.0.1", server_port=port, share=False, show_error=False, run_history=False, footer_links=[], max_file_size="100mb", allowed_paths=[str(service.data_root)], blocked_paths=[str(service.data_root / "supervisor.db"), str(service.data_root / "supervisor.db-wal"), str(service.data_root / "supervisor.db-shm")], css=CSS + APPEARANCE_CSS + STUDIO_VIEW_CSS + NODE_EDITOR_CSS + FROSTED_CSS + RESULT_DELETE_CSS + RESULT_RETRY_CSS + GROUP_QUEUE_CSS + PROGRESS_CSS + RESULT_BATCH_CSS + STARTUP_CSS + ACTION_CSS + CHARACTER_ROWS_CSS + UPLOAD_CSS + WORKSPACE_CSS, theme=gr.themes.Default(primary_hue="emerald", secondary_hue="rose", neutral_hue="gray"))

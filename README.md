@@ -68,7 +68,9 @@ Windows 可直接双击项目根目录的 **start.bat**。第一次会准备环�
 
 ![提示词页读取原图](docs/screenshots/prompt-image-workflow-option.png)
 
-自动绑定支持单 KSampler、CLIPTextEncode、EmptyLatentImage / EmptySD3LatentImage 与 SaveImage，并支持已识别的字符串连接与潜空间布尔分支。多 sampler、复杂条件和其他自定义节点需要在高级配置指定绑定，程序会提示无法识别的部分。
+自动绑定从图片输出反查主采样链，支持 KSampler、KSamplerAdvanced、Impact 基础管道以及常见的拆分式采样器。可读取已识别的上游种子、分辨率选择器和提示词分支，并保留后续采样与放大的设置。独立的多条生成链仍需明确绑定，纯视频工作流需在 ComfyUI 的视频工作流中运行。
+
+从直接解码的 Flux 2 原图导入时，程序可以按原图同步实际尺寸。其他已识别的分辨率连线在沿用原值时保留，修改生成尺寸时只替换对应的潜空间宽高输入。
 
 ## 评分与输出
 

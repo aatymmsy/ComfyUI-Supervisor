@@ -127,3 +127,58 @@ def test_accordion_toggles_never_write_stale_open_state_back_to_themselves(servi
         for key,event in dep.get('targets',[]):
             if key in accordions and event in ('expand','collapse'):
                 assert key not in dep['outputs']
+
+
+async def test_custom_workflow_widgets_and_connections_are_read_safely(service):
+    from supervisor.node_editor_view import parameter_form
+
+    graph = configure_editor(service)
+    graph.update({
+        'resolution': {'class_type': 'ResolutionSelector', 'inputs': {'aspect_ratio': '1:1', 'megapixels': 1.0}},
+        'steps': {'class_type': 'PrimitiveInt', 'inputs': {'value': 22}},
+        'custom': {'class_type': 'ImpactKSamplerBasicPipe',
+                   'inputs': {'steps': ['steps', 0], 'cfg': 7.0, 'denoise': 0.7, 'latent_image': ['5', 0]}},
+        'advanced': {'class_type': 'SamplerCustomAdvanced', 'inputs': {'latent_image': ['custom', 1]}},
+        'loras': {'class_type': 'Lora Loader (LoraManager)',
+                  'inputs': {'loras': {'__value__': [
+                      {'name': 'active.safetensors', 'strength': 0.6, 'active': True},
+                      {'name': 'inactive.safetensors', 'strength': 1.0, 'active': False},
+                  ]}}},
+    })
+    graph['5']['inputs']['width'] = ['resolution', 0]
+    definitions = {
+        'EmptyLatentImage': {'input': {'required': {'width': ['INT'], 'height': ['INT']}}, 'output': ['LATENT']},
+        'ResolutionSelector': {'input': {'required': {
+            'aspect_ratio': ['COMBO', {'options': ['1:1', '2:3'], 'multiselect': False}],
+            'megapixels': ['FLOAT', {'min': 0.1, 'max': 16}]}}, 'output': ['INT', 'INT']},
+        'PrimitiveInt': {'input': {'required': {'value': ['INT']}}, 'output': ['INT']},
+        'ImpactKSamplerBasicPipe': {'input': {'required': {'steps': ['INT'], 'cfg': ['FLOAT'],
+                                                          'denoise': ['FLOAT'], 'latent_image': ['LATENT']}},
+                                    'output': ['BASIC_PIPE', 'LATENT']},
+        'SamplerCustomAdvanced': {'input': {'required': {'latent_image': ['LATENT']}}, 'output': ['LATENT']},
+        'Lora Loader (LoraManager)': {'input': {'required': {'loras': ['LORAS']}}, 'output': ['MODEL', 'CLIP']},
+    }
+    source = service.project_root / service.workflow.workflow_api_json
+    source.write_text(json.dumps(graph), encoding='utf-8')
+    service.comfy.transport = httpx.MockTransport(lambda r: httpx.Response(200, json=definitions))
+    _, _, rows = await read_workflow_editor(service)
+    by_key = {row['key']: row for row in rows}
+    aspect = by_key['resolution:aspect_ratio']
+    assert aspect['type'] == 'enum' and aspect['choices'] == ['1:1', '2:3']
+    assert by_key['custom:cfg']['type'] == 'FLOAT'
+    assert by_key['steps:value']['type'] == 'INT'
+    link = by_key['custom:steps']
+    assert link['type'] == 'DISPLAY' and link['value'] == 22
+    assert by_key['advanced:latent_image']['source_link'] == ['custom', 1]
+    assert by_key['5:width']['value'] == '运行时求值'
+    assert by_key['loras:loras']['value'] == 'active.safetensors (0.6)'
+    html = parameter_form(rows, 'custom:steps', 'test')
+    assert '连接到节点 steps' in html
+    assert 'data-parameter-key="custom:steps"' not in html
+    with pytest.raises(ConnectionFailure, match='无法直接修改'):
+        await save_workflow_parameter(service, 'custom:steps', '33')
+    assert json.loads(source.read_text(encoding='utf-8')) == graph
+    await save_workflow_parameter(service, 'resolution:aspect_ratio', '2:3')
+    saved = json.loads((service.project_root / service.workflow.workflow_api_json).read_text(encoding='utf-8'))
+    assert saved['resolution']['inputs']['aspect_ratio'] == '2:3'
+    assert saved['5']['inputs']['width'] == ['resolution', 0]

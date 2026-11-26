@@ -17,7 +17,8 @@ def parameter_button(row, selected):
     name = escape(row['input'])
     active = ' active' if row['key'] == selected else ''
     disabled = ' disabled' if row.get('type')=='DISPLAY' else ''
-    return f'<button type="button" class="node-parameter{active}" data-editor-key="{key}"{disabled} aria-pressed="{str(bool(active)).lower()}">{name}</button>'
+    tooltip = f' title="{escape(row["display_reason"], quote=True)}"' if row.get('display_reason') else ''
+    return f'<button type="button" class="node-parameter{active}" data-editor-key="{key}"{disabled}{tooltip} aria-pressed="{str(bool(active)).lower()}">{name}</button>'
 
 
 def node_table(rows, selected=None):
@@ -76,7 +77,9 @@ def parameter_form(rows, selected, revision):
         hint=''
         if row.get('switch') or kind=='DISPLAY':
             control=f'<span>{escape(str(value))}</span>'
-            hint='在上方节点表中切换，开始新任务时生效。'
+            hint=row.get('display_reason') or '仅供查看。'
+            if row.get('switch') and not row.get('display_reason'):
+                hint=row['switch']['reason'] or '在上方节点表中切换，开始新任务时生效。'
         elif kind=='enum':
             choices=list(row['choices'])
             if value not in choices:
@@ -144,18 +147,10 @@ NODE_EDITOR_CSS = """
 .switch-branches {max-height:116px; overflow:auto; font-size:12px; line-height:1.6; margin-top:6px; color:var(--body-text-color-subdued);}
 .switch-branches > div {padding:3px 6px; border-left:2px solid transparent; overflow-wrap:anywhere;}
 .switch-branches .selected-branch {color:var(--body-text-color); border-left-color:var(--color-accent); background:#42a77a10;}
-#editor-page #caption-panel {max-width:720px; gap:12px !important; align-items:center; margin-bottom:8px;}
-#editor-page #caption-uploader {flex:0 0 260px !important; min-width:0 !important; width:260px !important; padding:0 !important;}
-#editor-page #caption-input {height:112px !important; min-height:112px !important; padding:0 !important;}
-#caption-input .upload-container, #caption-input .upload-wrapper {min-height:0 !important; height:100% !important;}
-#caption-status {padding:4px 0 !important; font-size:12px; min-width:180px !important;}
-@media(max-width:550px) {#editor-page #caption-uploader {flex-basis:220px !important; width:220px !important;} #caption-status {min-width:0 !important;}}
 .node-bypass {display:flex; align-items:center; gap:8px; cursor:pointer;}
 .node-bypass:has(input:disabled) {opacity:.55; cursor:default;}
 .node-bypass input {width:18px; height:18px; accent-color:var(--color-accent);}
 .bypass-reason {display:block; margin-top:8px; color:var(--body-text-color-subdued); font-size:12px;}
-#editor-page #studio-theme-columns { display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px !important; align-items:start; }
-#studio-theme-columns > .column { min-width:0 !important; width:100% !important; max-width:100% !important; }
 #studio-control-words { gap:8px !important; }
 #studio-control-words .control-word-line textarea { min-width:0 !important; width:100% !important; }
 #studio-control-words .control-word-line .block { min-width:0 !important; }
@@ -182,7 +177,6 @@ NODE_EDITOR_CSS = """
 #editor-page #studio-control-words .row { gap:8px !important; flex-wrap:nowrap !important; }
 #editor-page #studio-control-words .block { padding:8px !important; }
 #control-word-add { align-self:flex-start; width:32px !important; min-width:32px !important; flex:0 0 auto !important; font-size:18px; }
-@media(max-width:850px) { #editor-page #studio-theme-columns { grid-template-columns:1fr; } }
 .node-table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:14px; }
 .node-table th, .node-table td { padding:12px 14px; text-align:left; border-bottom:1px solid var(--border-color-primary); vertical-align:top; overflow-wrap:anywhere; }
 .node-table th:first-child { width:110px; }
@@ -198,15 +192,7 @@ NODE_EDITOR_CSS = """
 .node-parameter.active { border-color:var(--color-accent); box-shadow:inset 0 0 0 1px var(--color-accent); }
 .node-editor-heading { font-size:17px; font-weight:600; }
 #editor-controls { scroll-margin-top:20px; padding:20px; border:1px solid var(--border-color-primary); border-radius:8px; }
-#editor-page #top-toolbar { gap:12px !important; }
-#editor-page #language-switch { padding:0 !important; flex:0 0 180px !important; min-width:180px !important; width:180px !important; }
-#editor-page #appearance-controls { flex:0 0 350px !important; width:350px !important; gap:8px !important; flex-wrap:nowrap !important; align-items:center; min-width:350px !important; }
-#editor-page #appearance-switch { flex:0 0 266px !important; width:266px !important; min-width:0 !important; padding:0 !important; }
-#editor-page #top-toolbar > button { min-width:120px !important; }
-#editor-page #appearance-compact { flex:0 0 76px !important; min-width:76px !important; width:76px !important; padding:0 !important; position:relative; overflow:visible !important; }
-#appearance-compact > button { padding:8px !important; }
-#appearance-compact > button + div { position:absolute; top:100%; left:0; width:300px; max-height:420px; overflow:auto; z-index:30; background:var(--background-fill-primary); border:1px solid var(--border-color-primary); border-radius:8px; box-shadow:0 8px 24px #0002; }
-@media(max-width:700px) { .node-table th:first-child {width:70px;} .node-table th, .node-table td {padding:8px;} #appearance-compact > button + div {left:auto; right:0;} }
+@media(max-width:700px) { .node-table th:first-child {width:70px;} .node-table th, .node-table td {padding:8px;} }
 """
 
 NODE_EDITOR_JS = r"""() => {

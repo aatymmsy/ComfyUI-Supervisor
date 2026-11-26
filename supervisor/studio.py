@@ -5,18 +5,110 @@ import asyncio
 from pathlib import Path
 
 import httpx
+from pydantic import ValidationError
 
 from .models import Params, PromptPlan
-from .comfy import Comfy
-from .setup import ConnectionFailure
+from .comfy import Comfy, GenerationError
+from .setup import ConnectionFailure, workflow_input_value
 from .delivery import delivered_image_count
 from .wire import FORMAT_REASONS
+from .workflow_bypass import is_link
 
 
 class StudioFailure(ConnectionFailure):
     def __init__(self, message, fields=(), tab="studio"):
         super().__init__(message, fields)
         self.tab = tab
+
+
+GRAPH_ERRORS = {
+    'WORKFLOW_HASH_CHANGED': '工作流文件已修改，请重新识别或导入。',
+    'API_FORMAT_WORKFLOW_REQUIRED': '工作流文件不是可执行的 ComfyUI API JSON，请重新导入。',
+    'UNKNOWN_BINDING_FIELD': '工作流绑定包含无法识别的字段，请更新工作流绑定。',
+    'PARAMETER_NOT_ALLOWLISTED': '当前生成参数不在工作流允许的选项内，请检查采样器、调度器等设置。',
+    'PARAMETER_OUT_OF_RANGE': '当前生成参数超出工作流允许范围，请检查分辨率、步数和 CFG 等设置。',
+    'NODE_MAPPING_CHANGED': '工作流中已绑定的节点或输入发生变化，请重新识别工作流。',
+    'CANNOT_REPLACE_GRAPH_CONNECTION': '工作流绑定指向不能覆盖的节点连线，请重新识别或调整输入绑定。',
+    'BINDING_TYPE_MISMATCH': '生成参数和工作流输入绑定的类型不一致，请检查工作流参数。',
+    'OUTPUT_NODE_INVALID': '工作流中已绑定的图片保存节点无效，请检查输出连接。',
+    'RECONCILIATION_PREFIX_BINDING_REQUIRED': '工作流缺少可追踪的输出文件名前缀，请检查图片保存节点。',
+    'REQUIRED_BINDING_MISSING': '工作流缺少必要的生成输入绑定，请重新识别或调整绑定。',
+    'WORKFLOW_SWITCH_INVALID': '工作流中的分支开关已变化，请检查分支选择后重新读取。',
+    'WORKFLOW_BYPASS_INVALID': '工作流中的绕过连线无效，请检查暂存的绕过设置。',
+    'WORKFLOW_BINDING_CONFLICT': '多个生成参数指向同一工作流输入，请检查绑定后重新识别。',
+    'INVALID_SELECTED_PROMPT_BRANCH': '工作流当前提示词分支不可用，请检查开关选择和文本连线。',
+}
+MODEL_OPTIONS = {'unet_name', 'ckpt_name', 'lora_name', 'vae_name', 'model_name',
+                 'clip_name', 'clip_name1', 'clip_name2', 'clip_name3', 'sampler_name', 'scheduler'}
+CORE_LINK_TARGETS = {'KSampler', 'KSamplerAdvanced', 'CLIPTextEncode', 'VAEDecode',
+                     'VAEDecodeTiled', 'SaveImage', 'EmptyLatentImage', 'EmptySD3LatentImage',
+                     'EmptyFlux2LatentImage'}
+FIXED_SOCKET_TYPES = {'MODEL', 'CONDITIONING', 'LATENT', 'VAE', 'CLIP', 'IMAGE',
+                      'INT', 'FLOAT', 'STRING', 'BOOLEAN', 'SAMPLER', 'SIGMAS'}
+
+
+def _workflow_failure(message):
+    return StudioFailure(message, ['setup-comfy'], 'setup')
+
+
+def _workflow_options(spec):
+    if isinstance(spec[0], list):
+        return spec[0]
+    if spec[0] == 'COMBO' and len(spec) > 1 and isinstance(spec[1], dict):
+        options = spec[1].get('options')
+        return options if isinstance(options, list) else None
+    return None
+
+
+def _validate_workflow_nodes(graph, definitions, output_nodes, *, image_outputs_only):
+    pending = list(output_nodes)
+    # ComfyUI checks class availability across the request, then validates the
+    # inputs of each requested output route. Legacy configurations request every
+    # output, including custom ones, via the original full-graph submission.
+    for node_id, node in graph.items():
+        kind = node['class_type']
+        definition = definitions.get(kind)
+        if not isinstance(definition, dict):
+            raise _workflow_failure(f'ComfyUI 缺少节点：{kind}（{node_id}）。请安装或启用对应节点后重试。')
+        if not image_outputs_only and definition.get('output_node') is True:
+            pending.append(node_id)
+
+    visited = set()
+    while pending:
+        node_id = pending.pop()
+        if node_id in visited:
+            continue
+        visited.add(node_id)
+        node = graph[node_id]
+        kind = node['class_type']
+        definition = definitions[kind].get('input', {})
+        declared = {**definition.get('required', {}), **definition.get('optional', {})}
+        for name, value in node.get('inputs', {}).items():
+            spec = declared.get(name)
+            if not isinstance(spec, list) or not spec:
+                continue
+            option_value = value
+            if is_link(value):
+                upstream, slot = value
+                if upstream not in graph:
+                    raise _workflow_failure(f'节点 {node_id} 的 {name} 引用了不存在的节点 {upstream}，请检查连线。')
+                pending.append(upstream)
+                upstream_kind = graph[upstream]['class_type']
+                outputs = definitions[upstream_kind].get('output')
+                if isinstance(outputs, list):
+                    if not 0 <= slot < len(outputs):
+                        raise _workflow_failure(f'节点 {node_id} 的 {name} 引用了节点 {upstream} 不存在的输出 {slot}，请检查连线。')
+                    actual, expected = outputs[slot], spec[0]
+                    if (kind in CORE_LINK_TARGETS and isinstance(actual, str) and isinstance(expected, str)
+                            and actual in FIXED_SOCKET_TYPES and expected in FIXED_SOCKET_TYPES and actual != expected):
+                        raise _workflow_failure(f'节点 {node_id} 的 {name} 需要 {expected}，但节点 {upstream} 输出 {actual}，请检查连线。')
+                if name not in MODEL_OPTIONS or slot != 0:
+                    continue
+                option_value = workflow_input_value(graph, value)
+            if name in MODEL_OPTIONS and isinstance(option_value, str):
+                options = _workflow_options(spec)
+                if options is not None and option_value not in options:
+                    raise _workflow_failure(f'节点 {node_id} 的 {name} 不可用：{option_value}。请在 ComfyUI 中检查模型或参数。')
 
 
 async def check_live_ready(service, scope, params, purposes=None, *, workflow_config=None, on_progress=None):
@@ -47,26 +139,27 @@ async def check_live_ready(service, scope, params, purposes=None, *, workflow_co
         preflight_comfy=Comfy(workflow,service.project_root,service.db,transport=service.comfy.transport)
         graph = await asyncio.to_thread(preflight_comfy.graph,PromptPlan(group_id="preflight", positive="connection validation", negative="",
             params=Params.model_validate(params), reason="Preflight only; not submitted", changes=[]), "preflight")
-    except Exception as exc:
-        raise StudioFailure("工作流绑定不可用（" + type(exc).__name__ + "），请重新识别工作流。", ["setup-comfy"], "setup") from None
+    except GenerationError as exc:
+        raise _workflow_failure(GRAPH_ERRORS.get(str(exc), '工作流绑定不可用，请重新识别工作流。')) from None
+    except ValidationError:
+        raise _workflow_failure('生成参数超出支持范围，请检查分辨率、步数、CFG 和种子。') from None
+    except OSError:
+        raise _workflow_failure('无法读取工作流文件，请重新导入工作流。') from None
+    except Exception:
+        raise _workflow_failure('工作流绑定不可用，请重新识别工作流。') from None
     try:
         report('正在连接 ComfyUI，读取可用节点与模型')
         async with httpx.AsyncClient(timeout=10, transport=service.comfy.transport, trust_env=False) as client:
             response = await client.get(workflow.base_url.rstrip("/") + "/object_info")
             response.raise_for_status()
             definitions = response.json()
+            if not isinstance(definitions, dict):
+                raise ValueError
     except (httpx.HTTPError, ValueError):
-        raise StudioFailure("无法连接 ComfyUI，请检查地址以及服务是否已启动。", ["setup-comfy"], "setup") from None
+        raise _workflow_failure('无法读取 ComfyUI 的节点定义，请检查地址以及服务是否已启动。') from None
     report('正在核对工作流中的模型和节点')
-    for node_id, node in graph.items():
-        definition = definitions.get(node["class_type"])
-        if not definition:
-            raise StudioFailure(f"ComfyUI 缺少节点：{node['class_type']}（{node_id}）。", ["setup-comfy"], "setup")
-        declared = {**definition.get("input", {}).get("required", {}), **definition.get("input", {}).get("optional", {})}
-        for name, value in node.get("inputs", {}).items():
-            options = declared.get(name)
-            if name in ("unet_name", "ckpt_name", "lora_name", "vae_name", "model_name", "sampler_name", "scheduler") and isinstance(options, list) and options and isinstance(options[0], list) and not isinstance(value, list) and value not in options[0]:
-                raise StudioFailure(f"节点 {node_id} 的 {name} 不可用：{value}。请在 ComfyUI 中检查模型或参数。", ["setup-comfy"], "setup")
+    _validate_workflow_nodes(graph, definitions, workflow.output_nodes,
+                             image_outputs_only=workflow.image_outputs_only)
 
 
 def _has_key(service, credential):

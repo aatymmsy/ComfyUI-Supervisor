@@ -18,7 +18,9 @@ from PIL import Image
 
 from .comfy import Comfy
 from .files import atomic_write
-from .models import Binding, Credential, ModelConfig, Policy, Pricing, Provider, ProvidersConfig, WorkflowConfig
+from .models import Credential, ModelConfig, Policy, Pricing, Provider, ProvidersConfig, WorkflowConfig
+from .workflow_adapters import WORKFLOW_SUMMARY_NODES, infer_bindings, workflow_value
+from .workflow_switch import apply_switches
 
 
 PRESETS = {
@@ -179,37 +181,23 @@ def choose_folder(current=""):
 
 
 def workflow_input_value(graph, value, visited=None):
-    if not isinstance(value, (list, dict)):
-        return value
-    if not isinstance(value, list) or len(value) != 2:
-        return None
-    node_id = str(value[0])
-    visited = set(visited or ())
-    if node_id in visited:
-        return None
-    visited.add(node_id)
-    node = graph.get(node_id, {})
-    inputs = node.get("inputs", {})
-    kind = node.get("class_type", "")
-    if kind == "ComfySwitchNode":
-        switch = workflow_input_value(graph, inputs.get("switch"), visited)
-        if isinstance(switch, bool):
-            return workflow_input_value(graph, inputs.get("on_true" if switch else "on_false"), visited)
-    if kind in ("Reroute", "Reroute (rgthree)") and len(inputs) == 1:
-        return workflow_input_value(graph, next(iter(inputs.values())), visited)
-    if kind.startswith("Primitive") or kind in ("INTConstant", "FloatConstant", "StringConstant"):
-        for field in ("value", "int", "float", "string"):
-            if field in inputs:
-                return workflow_input_value(graph, inputs[field], visited)
-    return None
+    return workflow_value(graph, value, frozenset(visited or ()))
 
 
 def workflow_summary(graph):
     rows = []
+    if not isinstance(graph, dict):
+        return rows
     for node_id, node in graph.items():
+        if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+            continue
         kind = node.get("class_type", "")
-        if any(token in kind.lower() for token in ("unet", "checkpoint", "lora", "vae", "upscale")):
-            params = {k: v for k, v in node.get("inputs", {}).items() if not isinstance(v, (list, dict))}
+        if not isinstance(kind, str):
+            continue
+        if (kind in WORKFLOW_SUMMARY_NODES or
+                any(token in kind.lower() for token in ("unet", "checkpoint", "lora", "vae", "upscale"))):
+            params = {k: v for k, v in node.get("inputs", {}).items()
+                      if not isinstance(v, (list, dict)) and k != "filename_prefix"}
             for name, value in node.get("inputs", {}).items():
                 if isinstance(value, list) and len(value) == 2:
                     resolved = workflow_input_value(graph, value)
@@ -232,7 +220,7 @@ def workflow_summary(graph):
 
 def workflow_summary_html(rows):
     if not rows:
-        return '<div class="workflow-empty">尚未识别到模型或放大节点</div>'
+        return '<div class="workflow-empty">尚未识别到关键工作流节点</div>'
     labels = {"strength_model": "模型强度", "strength_clip": "CLIP 强度", "weight_dtype": "权重精度",
               "scale_by": "放大倍数", "upscale_method": "放大方式", "width": "宽度", "height": "高度"}
     rendered = []
@@ -267,6 +255,11 @@ async def detect_workflow(service, address, transport=None):
                 raise ValueError("NO_EXECUTED_WORKFLOW")
             graph = history[-1]["prompt"][2]
             source = "最近执行记录"
+    if not isinstance(graph, dict) or any(
+        not isinstance(node, dict) or not isinstance(node.get("class_type"), str)
+        or not isinstance(node.get("inputs"), dict) for node in graph.values()
+    ):
+        raise ValueError("API_FORMAT_WORKFLOW_REQUIRED")
     rows = workflow_summary(graph)
     # Recognition must still show model details when automatic bindings are unsupported.
     try:
@@ -330,77 +323,23 @@ def save_provider(service, preset, key, model_id, endpoint, vision_id, vision_co
 
 
 def infer_workflow(graph, path, base_url):
-    if not isinstance(graph, dict) or any(not isinstance(v, dict) or "class_type" not in v for v in graph.values()):
+    if not isinstance(graph, dict) or not graph or any(
+        not isinstance(key, str) or not isinstance(node, dict)
+        or not isinstance(node.get("class_type"), str) or not isinstance(node.get("inputs"), dict)
+        for key, node in graph.items()
+    ):
         raise ValueError("API_FORMAT_WORKFLOW_REQUIRED")
-    samplers = [(k, v) for k, v in graph.items() if v["class_type"] == "KSampler"]
-    if len(samplers) != 1:
-        raise ValueError("COMPLEX_WORKFLOW_NEEDS_MANUAL_BINDINGS")
-    sampler_id, sampler = samplers[0]
-    bindings = {}
-
-    def bind(field, node_id, input_name, kind, replace_text_link=False):
-        node = graph.get(node_id, {})
-        if input_name not in node.get("inputs", {}) or (isinstance(node["inputs"][input_name], list) and not replace_text_link):
-            raise ValueError("MANUAL_BINDINGS_REQUIRED")
-        bindings[field] = [Binding(node_id=node_id, class_type=node["class_type"], input=input_name, value_type=kind, replace_text_link=replace_text_link)]
-
-    for field in ("positive", "negative"):
-        connection = sampler["inputs"].get(field)
-        if not isinstance(connection, list) or graph.get(connection[0], {}).get("class_type") != "CLIPTextEncode":
-            raise ValueError("COMPLEX_CONDITIONING_NEEDS_MANUAL_BINDINGS")
-        text = graph[connection[0]].get("inputs", {}).get("text")
-        if isinstance(text, list):
-            resolve_workflow_text(graph, text)
-        bind(field, connection[0], "text", "string", isinstance(text, list))
-    for field, input_name, kind in [("seed","seed","integer"), ("steps","steps","integer"),
-                                  ("cfg","cfg","number"), ("sampler","sampler_name","string"), ("scheduler","scheduler","string")]:
-        bind(field, sampler_id, input_name, kind)
-    latent = sampler["inputs"].get("latent_image")
-    visited = set()
-    while isinstance(latent, list) and str(latent[0]) not in visited:
-        node_id = str(latent[0])
-        visited.add(node_id)
-        node = graph.get(node_id, {})
-        if node.get("class_type") != "ComfySwitchNode":
-            break
-        selector = node.get("inputs", {}).get("switch")
-        if not isinstance(selector, bool):
-            raise ValueError("LATENT_NEEDS_MANUAL_BINDINGS")
-        latent = node["inputs"].get("on_true" if selector else "on_false")
-    if not isinstance(latent, list) or graph.get(latent[0], {}).get("class_type") not in ("EmptyLatentImage", "EmptySD3LatentImage"):
-        raise ValueError("LATENT_NEEDS_MANUAL_BINDINGS")
-    for field in ("width", "height", "batch_size"):
-        bind(field, latent[0], field, "integer")
-    outputs = [k for k, v in graph.items() if v["class_type"] == "SaveImage"]
-    if not outputs:
-        raise ValueError("SAVEIMAGE_OUTPUT_REQUIRED")
-    bindings["filename_prefix"] = [Binding(node_id=k, class_type="SaveImage", input="filename_prefix", value_type="string") for k in outputs]
+    bindings, outputs = infer_bindings(graph)
     return WorkflowConfig(base_url=base_url.strip().rstrip("/"), workflow_api_json=path,
-        workflow_hash=hashlib.sha256(json.dumps(graph).encode()).hexdigest(), bindings=bindings, output_nodes=outputs)
+        workflow_hash=hashlib.sha256(json.dumps(graph).encode()).hexdigest(), bindings=bindings,
+        output_nodes=outputs, image_outputs_only=True)
 
 
 def resolve_workflow_text(graph, value, visited=None):
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list) or len(value) != 2:
+    result = workflow_value(graph, value, frozenset(visited or ()))
+    if not isinstance(result, str):
         raise ValueError("MANUAL_BINDINGS_REQUIRED")
-    node_id = str(value[0])
-    visited = set(visited or ())
-    if node_id in visited:
-        raise ValueError("MANUAL_BINDINGS_REQUIRED")
-    visited.add(node_id)
-    node = graph.get(node_id, {})
-    inputs = node.get("inputs", {})
-    if node.get("class_type") in ("PrimitiveString", "PrimitiveStringMultiline"):
-        return resolve_workflow_text(graph, inputs.get("value"), visited)
-    if node.get("class_type") == "StringConcatenate":
-        delimiter = inputs.get("delimiter", "")
-        if not isinstance(delimiter, str):
-            raise ValueError("MANUAL_BINDINGS_REQUIRED")
-        return delimiter.join(resolve_workflow_text(graph, inputs.get(name), visited) for name in ("string_a", "string_b"))
-    if node.get("class_type") == "ComfySwitchNode" and isinstance(inputs.get("switch"), bool):
-        return resolve_workflow_text(graph, inputs.get("on_true" if inputs["switch"] else "on_false"), visited)
-    raise ValueError("MANUAL_BINDINGS_REQUIRED")
+    return result
 
 
 def workflow_defaults(service):
@@ -408,11 +347,14 @@ def workflow_defaults(service):
         return {}
     path = Path(service.workflow.workflow_api_json)
     graph = json.loads((path if path.is_absolute() else service.project_root / path).read_text(encoding="utf-8-sig"))
+    graph = apply_switches(graph, service.workflow.switch_nodes)
     result = {}
     for field, bindings in service.workflow.bindings.items():
         if field in ("width", "height", "steps", "cfg", "seed", "sampler", "scheduler") and bindings:
             binding = bindings[0]
-            result[field] = graph[binding.node_id]["inputs"][binding.input]
+            value = workflow_value(graph, graph[binding.node_id]["inputs"][binding.input])
+            if value is not None:
+                result[field] = value % (2**63) if field == "seed" and type(value) is int else value
     return result
 
 

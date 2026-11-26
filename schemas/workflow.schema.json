@@ -28,6 +28,11 @@
           "default": false,
           "title": "Replace Text Link",
           "type": "boolean"
+        },
+        "replace_resolution_link": {
+          "default": false,
+          "title": "Replace Resolution Link",
+          "type": "boolean"
         }
       },
       "required": [
@@ -121,6 +126,11 @@
       },
       "title": "Output Nodes",
       "type": "array"
+    },
+    "image_outputs_only": {
+      "default": false,
+      "title": "Image Outputs Only",
+      "type": "boolean"
     },
     "bypass_nodes": {
       "additionalProperties": {

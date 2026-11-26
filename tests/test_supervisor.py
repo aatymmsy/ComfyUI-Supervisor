@@ -383,11 +383,13 @@ async def test_id_mismatch_never_saves_score(service):
     assert service.db.rows("SELECT * FROM evaluations") == []
 
 
-async def test_live_path_mock_cloud_and_comfy_end_to_end(service, monkeypatch, tmp_path):
+@pytest.mark.parametrize("image_outputs_only", [False, True])
+async def test_live_path_mock_cloud_and_comfy_end_to_end(service, monkeypatch, tmp_path, image_outputs_only):
     from supervisor.comfy import demo_image
     monkeypatch.setenv("TEST_SUPERVISOR_KEY", "integration-secret-never-log")
     config = load_yaml(service.project_root / "config/workflow.example.yaml", WorkflowConfig)
     config.reconcile_interval = 0.001
+    config.image_outputs_only = image_outputs_only
     requests, pending, progress = [], {}, []
     ws_prompt = {"id": None}
 
@@ -413,6 +415,10 @@ async def test_live_path_mock_cloud_and_comfy_end_to_end(service, monkeypatch, t
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": value.model_dump_json()}}], "usage": {"prompt_tokens": 100, "completion_tokens": 100}})
         if request.url.path == "/prompt":
             body = json.loads(request.content)
+            if image_outputs_only:
+                assert body["partial_execution_targets"] == config.output_nodes
+            else:
+                assert "partial_execution_targets" not in body
             prompt_id = uid()
             graph = body["prompt"]
             params = graph["3"]["inputs"]

@@ -4,6 +4,14 @@ import gradio as gr
 
 
 ZH = {
+    "Preferences": "界面偏好", "Language": "语言", "Setup": "必填配置",
+    "Manual review": "人工干预", "Queue controls": "队列管理",
+    "Advanced settings & run history": "高级设置与运行记录",
+    "Reference source": "参考来源", "Deliver as ZIP": "以压缩包交付",
+    "Presets": "常用方案与上次配置", "Prompt controls": "控制词、角色与 LoRA",
+    "Review limits": "审查分数与轮数",
+    "Image prompt & workflow": "图片反推与工作流识别", "Current run": "本次进度与保存位置",
+    "Import workflow files": "导入工作流（API JSON 或原图）", "Delivery files": "保存位置与打包",
     'Creative discussion':'创作讨论', 'Discussion history':'讨论记录', 'New discussion':'新讨论',
     'Conversation':'对话', 'Discussion message':'讨论内容', 'Send message':'发送',
     'Please provide your base model information when starting the conversation.':'开始对话时，请提供底模信息。',
@@ -204,16 +212,15 @@ APPEARANCE_JS = """() => {
    const blend = (color,base,amount) => color.slice(1).match(/../g).map((c,i)=>Math.round(parseInt(c,16)*(1-amount)+parseInt(base.slice(1).match(/../g)[i],16)*amount));
    const darkPanel = blend(settings.accent,'#1c2025',.86).join(',');
    const darkField = blend(settings.accent,'#101318',.92).join(',');
-   const darkHalo = blend(settings.accent,'#17191e',.52).join(',');
-   const secondHalo = blend(settings.mist,'#17191e',.82).join(',');
    document.body.style.setProperty('--glass-popup-rgb',dark ? darkPanel : '255,255,255');
    const alpha = Math.min(.95,settings.opacity/100 + (dark ? .1 : 0));
    document.body.style.setProperty('--glass-blur', `${settings.blur}px`);
    document.body.style.setProperty('--glass-panel', `rgba(${dark ? darkPanel : '255,255,255'},${alpha})`);
    document.body.style.setProperty('--glass-field', `rgba(${dark ? darkField : '255,255,255'},${Math.min(.96,alpha+.12)})`);
-   document.body.style.setProperty('background-image', settings.mode === 'dark' ? `radial-gradient(ellipse at 8% 4%, rgb(${darkHalo}) 0%, transparent 48%), radial-gradient(ellipse at 95% 42%, rgb(${secondHalo}) 0%, transparent 46%)` : `radial-gradient(ellipse at 8% 4%, ${settings.mode === 'custom' ? settings.mist : '#dcece3'} 0%, transparent 52%), radial-gradient(ellipse at 95% 42%, #e6e9f2 0%, transparent 48%), linear-gradient(145deg, #f6f9f7, #f4f5fa)`, 'important');
+   const backdrop = settings.mode === 'custom' ? 'radial-gradient(ellipse at 12% 8%, ' + settings.mist + ' 0%, transparent 60%)' : 'none';
+   document.body.style.setProperty('background-image', backdrop, 'important');
    document.body.style.setProperty('background-attachment', 'fixed');
-   document.body.style.setProperty('background-color', settings.mode === 'dark' ? '#171a19' : '#f8faf9', 'important');
+   document.body.style.setProperty('background-color', dark ? '#171b19' : '#f3f5f2', 'important');
    const container = document.querySelector('.gradio-container');
    if (container) {
      container.style.setProperty('--page-accent', settings.accent); container.style.setProperty('--page-mist', settings.mist);
@@ -238,6 +245,7 @@ APPEARANCE_JS = """() => {
  let language = 'zh';
  try { language = localStorage.getItem('supervisor.language') === 'en' ? 'en' : 'zh'; } catch {}
  window.supervisorLanguage = language;
+ document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
  if (!window.supervisorMotionListener) {
    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
    window.supervisorMotionListener = () => { document.body.dataset.reducedMotion = String(media.matches); };

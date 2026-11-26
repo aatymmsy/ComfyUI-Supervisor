@@ -28,23 +28,6 @@ gradio-app, .gradio-container { background:transparent !important; }
 .gradio-container .form { background:transparent !important; border-color:transparent !important; gap:12px; }
 #studio-control-words .control-word-line .form { gap:8px !important; min-width:0 !important; }
 #editor-page, #results-page { isolation:isolate; }
-#editor-page .compact-title { background:transparent !important; border:0 !important; padding:0 !important; }
-#editor-page .app-title { border:0; padding:0; }
-#editor-page .app-title h1 { font-size:22px !important; font-weight:650; letter-spacing:-.4px; }
-#editor-page > .tabs, #top-toolbar, #results-page > .results-nav {
- background:var(--glass-panel) !important;
- border:1px solid var(--glass-line) !important;
- border-radius:20px !important;
- box-shadow:var(--glass-shadow);
- backdrop-filter:blur(var(--glass-blur,20px)) saturate(125%);
- -webkit-backdrop-filter:blur(var(--glass-blur,20px)) saturate(125%);
-}
-#top-toolbar { padding:12px 16px; position:relative; z-index:1000; overflow:visible !important; }
-#appearance-controls { overflow:visible !important; }
-#editor-page #appearance-compact { z-index:1001; }
-#appearance-compact > button + div { z-index:1002 !important; }
-#editor-page > .tabs { padding:10px; }
-#editor-page .tabitem { padding:20px 12px !important; }
 .gradio-container .block { border-radius:14px !important; border-color:var(--glass-line) !important; }
 #editor-page .block:not(.status-band) { background:var(--glass-panel); box-shadow:none; }
 #editor-page .block:has(> .prose), #editor-page .block:has(> .app-title) { background:transparent; border:0; }
@@ -57,24 +40,11 @@ gradio-app, .gradio-container { background:transparent !important; }
 .gradio-container input:focus-visible, .gradio-container textarea:focus-visible,
 .gradio-container button:focus-visible { outline:2px solid var(--page-accent) !important; outline-offset:3px; }
 .gradio-container button { border-radius:11px !important; transition:background-color .16s,box-shadow .16s; }
-.gradio-container button.primary { background:var(--page-accent) !important; color:var(--page-on-accent,#fff) !important; box-shadow:0 4px 12px rgba(40,123,98,.15); }
+.gradio-container button.primary { background:var(--page-accent) !important; color:var(--page-on-accent,#fff) !important; box-shadow:none; }
 .gradio-container button.secondary { background:var(--glass-field) !important; border-color:var(--glass-line) !important; }
-#editor-page [role=tablist] { padding:6px; gap:6px; border-bottom:1px solid var(--glass-line); }
-#editor-page [role=tablist] button { padding:10px 18px; border:1px solid transparent !important; color:var(--body-text-color-subdued); }
-#editor-page [role=tablist] button[aria-selected="true"] { background:var(--glass-field) !important; color:var(--page-accent) !important; border-color:var(--glass-line) !important; box-shadow:0 2px 8px rgba(38,73,58,.05); }
-.dark #editor-page [role=tablist] button[aria-selected="true"] { color:var(--page-tab-accent,#a0e1c6) !important; }
 body[data-appearance="dark"] .gradio-container button.secondary { background:var(--glass-field) !important; border-color:var(--glass-line) !important; }
 .gradio-container .block.status-band { background:var(--glass-panel) !important; border-radius:12px !important; }
-#studio-theme-columns > .column { border:1px solid var(--glass-line); border-radius:16px; background:var(--glass-panel); padding:12px; gap:10px !important; }
-#editor-page #studio-theme-columns .block { background:transparent; border:0; padding:4px !important; }
-#studio-theme-columns .prose p { font-size:13px; line-height:1.7; }
-#editor-page #studio-theme-columns #studio-control-words > .block:first-child .prose p { font-size:14px; margin:0; }
-#editor-page #studio-theme-columns .control-word-line .block { padding:0 !important; }
-#studio-theme-columns .control-word-line textarea { padding:8px !important; }
-#studio-reference-source { border:1px solid var(--glass-line); border-radius:16px; background:var(--glass-panel); padding:12px; gap:10px !important; }
-#editor-page #studio-reference-source .block { background:transparent; border:0; padding:6px !important; }
-#reference-source { padding:0 !important; }
-#editor-page #reference-source-settings { align-items:flex-end; gap:12px !important; }
+#studio-control-words .control-word-line textarea { padding:8px !important; }
 #reference-source { flex:0 0 auto !important; width:auto !important; }
 #studio-reference-count { flex:0 1 448px !important; width:448px !important; min-width:min(340px,100%) !important; gap:0 !important; }
 #editor-page #reference-count-header { align-items:center; gap:6px !important; flex-wrap:nowrap !important; }
@@ -102,10 +72,6 @@ body[data-appearance="dark"] .gradio-container button.secondary { background:var
 .node-table .selected-node { background:color-mix(in srgb,var(--page-accent) 10%,transparent); }
 #appearance-compact > button + div { background:rgba(255,255,255,.96) !important; backdrop-filter:blur(var(--glass-blur,20px)); border-radius:14px !important; box-shadow:var(--glass-shadow); }
 .dark #appearance-compact > button + div { background:rgba(var(--glass-popup-rgb,31,42,37),.97) !important; }
-#result-gallery { background:var(--glass-panel); box-shadow:var(--glass-shadow); }
+#result-gallery { background:var(--glass-panel); }
 @media(prefers-reduced-motion:reduce) { .gradio-container button { transition:none; } }
-@media(max-width:700px) {
-#editor-page #appearance-controls { flex:1 1 100% !important; min-width:0 !important; width:100% !important; }
-#editor-page #appearance-switch { flex:1 1 auto !important; width:auto !important; }
-#top-toolbar { padding:10px; } #editor-page .tabitem { padding:12px 0 !important; } #editor-page [role=tablist] button { padding:9px 12px; } }
 """

@@ -124,6 +124,7 @@ class Binding(Contract):
     input: str
     value_type: Literal["string", "integer", "number"]
     replace_text_link: bool = False
+    replace_resolution_link: bool = False
 
 
 class WorkflowSwitch(Contract):
@@ -140,6 +141,7 @@ class WorkflowConfig(Contract):
     workflow_hash: str | None = None
     bindings: dict[str, list[Binding]]
     output_nodes: list[str]
+    image_outputs_only: bool = False
     bypass_nodes: dict[str, dict[str, list]] = Field(default_factory=dict)
     switch_nodes: dict[str, WorkflowSwitch] = Field(default_factory=dict)
     constraints: dict = Field(default_factory=dict)

@@ -113,7 +113,7 @@ def metadata(path: Path) -> dict:
                         extracted[label] = {"value": text, "node_id": connection[0], "source": "metadata"}
                     except ValueError:
                         result["warnings"].append("Linked prompt requires manual interpretation")
-        for class_type, fields in [("EmptyLatentImage", ["width", "height", "batch_size"]), ("EmptySD3LatentImage", ["width", "height", "batch_size"]), ("CheckpointLoaderSimple", ["ckpt_name"])]:
+        for class_type, fields in [("EmptyLatentImage", ["width", "height", "batch_size"]), ("EmptySD3LatentImage", ["width", "height", "batch_size"]), ("EmptyFlux2LatentImage", ["width", "height", "batch_size"]), ("CheckpointLoaderSimple", ["ckpt_name"])]:
             nodes = [k for k in visited if graph[k].get("class_type") == class_type]
             if len(nodes) == 1:
                 for field in fields:
